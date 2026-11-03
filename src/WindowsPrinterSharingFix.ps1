@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows Printer Sharing Fix - v2.4.3
+    Windows Printer Sharing Fix - v2.4.4
     @KHAIRUDINFAHMI
 
 .PARAMETER nuke
@@ -39,7 +39,7 @@ param(
 
 $DebugPreference = 'SilentlyContinue'
 
-$script:version    = "2.4.3"
+$script:version    = "2.4.4"
 $script:backupDir  = "C:\WindowsPrinterSharingFixBackup"
 $script:silentNuke = $nuke
 $script:NoPause    = [bool]$NoPause
@@ -445,6 +445,7 @@ function Optimize-HostPrinters {
     .SYNOPSIS
         Audits and optimizes shared printers on the Host PC:
         Enforces standard 'winprint' processor and 'RAW' datatype for shared/dot-matrix printers.
+        Neutralizes buggy Epson/Dot-matrix Language Monitors (EPSON SIDM BS64MonitorB) and locks LastServicedBuild.
     #>
     Write-Log "Auditing and optimizing host shared printers (PrintProcessor / RAW)..." -Type "INFO" -NoConsole
     try {
@@ -459,6 +460,31 @@ function Optimize-HostPrinters {
                 }
             }
         }
+    } catch {}
+
+    # Neutralize Epson / Dot-Matrix Language Monitor RPC Deadlocks (EPSON SIDM BS64MonitorB / E_SM*)
+    try {
+        $drvEnvironments = @(
+            "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Drivers\Version-3",
+            "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows NT x86\Drivers\Version-3"
+        )
+        foreach ($envKey in $drvEnvironments) {
+            if (Test-Path $envKey) {
+                $drvs = Get-ChildItem -Path $envKey -ErrorAction SilentlyContinue
+                foreach ($d in $drvs) {
+                    $dName = $d.PSChildName
+                    $dProp = Get-ItemProperty -Path $d.PSPath -ErrorAction SilentlyContinue
+                    if ($dName -match '(?i)(Epson|LX|LQ|FX|Dot|Generic|Receipt|POS|Matrix|Oki|Citizen)' -or ($dProp -and $dProp.Manufacturer -match '(?i)Epson')) {
+                        if ($dProp -and [string]$dProp.Monitor -ne "") {
+                            Set-SafeReg -Path $d.PSPath -Name "Monitor" -Value "" -Type String -Force
+                            Write-Log "Neutralized Language Monitor '$($dProp.Monitor)' on driver '$dName'." -Type "SUCCESS" -NoConsole
+                        }
+                        Set-SafeReg -Path $d.PSPath -Name "LastServicedBuild" -Value 30000 -Type DWord -Force
+                    }
+                }
+            }
+        }
+        Get-Process -Name "E_SM*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     } catch {}
 }
 
@@ -487,13 +513,14 @@ function Repair-Deep0x00000006AndV3Driver {
         }
         try {
             Stop-Service -Name spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-            Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc" -ErrorAction SilentlyContinue |
+            Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
                 Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Milliseconds 600
         } catch {}
 
-        # --- LAYER 2: Purge HKLM Stale Remote Server / Connection Keys (Plural 'Providers' + SYSTEM LanMan) ---
+        # --- LAYER 2: Purge HKLM Stale Remote Server / Connection Keys (Singular Provider + SYSTEM LanMan) ---
         $hklmPurgePaths = @(
+            "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider",
             "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers",
             "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Providers\LanMan Print Services\Servers",
             "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\LanMan Print Services\Servers",
@@ -628,13 +655,13 @@ function Repair-Deep0x00000006AndV3Driver {
         # --- LAYER 7: Point and Print Policy Alignment ---
         Fix-AdvancedPointAndPrint
 
-        # --- LAYER 8: Client-Side Rendering (CSR) & EMF Despooling (Plural 'Providers') ---
+        # --- LAYER 8: Client-Side Rendering (CSR) & EMF Despooling (Authentic Singular 'Provider') ---
         $polPrinters = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
         Set-SafeReg -Path $polPrinters -Name ForceCSREMFDespooling -Value 0 -Type DWord -Force
         Remove-SafeReg -Path $polPrinters -Name DisableClientSideRendering
-        $csrProv = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
+        $csrProv = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider"
         Set-SafeReg -Path $csrProv -Name RemovePrintersAtLogoff -Value 0 -Type DWord -Force
-        Remove-SafeReg -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider"
+        Remove-SafeReg -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
 
         # --- LAYER 9: SMB Session & Kerberos Flush ---
         try { & net.exe use * /delete /y > $null 2>&1 } catch {}
@@ -917,19 +944,56 @@ if ($spState -and $spState.Status -ne 'Running') { Start-Service spooler -EA Sil
         $logonScriptPath = Join-Path $script:backupDir "PrinterFixLogon.ps1"
         $logonScript = @'
 # PrinterFixLogon.ps1 - Runs at user login (ONLOGON)
-# Resolves Cold-Boot Race Condition without dropping active printer connections
+# Resolves Cold-Boot Race Condition, prevents 0x06 split-brain, and protects network printing
 
-# 1. Wait up to 16s for network stack readiness
+# 0. Self-healing check: Ensure native Win10 UniDrv DLLs are never corrupted by Win11
+$isWin10 = ([System.Environment]::OSVersion.Version.Build -lt 22000)
+if ($isWin10) {
+    $spoolV3Dir = Join-Path $env:WINDIR "System32\spool\drivers\x64\3"
+    $unidrvUi   = Join-Path $spoolV3Dir "UNIDRVUI.DLL"
+    if (Test-Path $unidrvUi) {
+        $dllVer = (Get-Item $unidrvUi -ErrorAction SilentlyContinue).VersionInfo.FileVersion
+        if ($dllVer -match "26100") {
+            $driverStore = Join-Path $env:WINDIR "System32\DriverStore\FileRepository"
+            $ntprint = Get-ChildItem -Path $driverStore -Directory -Filter "ntprint.inf_amd64_*" -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($ntprint) {
+                Stop-Service spooler -Force -ErrorAction SilentlyContinue
+                foreach ($vf in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL")) {
+                    $src = Get-ChildItem -Path $ntprint.FullName -Filter $vf -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($src) { Copy-Item -Path $src.FullName -Destination (Join-Path $spoolV3Dir $vf) -Force -ErrorAction SilentlyContinue }
+                }
+                Start-Service spooler -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
+# 1. Neutralize Epson / Dot-Matrix Language Monitor deadlocks & lock build
+try {
+    $drvKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Drivers\Version-3"
+    if (Test-Path $drvKey) {
+        Get-ChildItem -Path $drvKey -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.PSChildName -match '(?i)(Epson|LX|LQ|FX|Dot|Generic|Receipt|POS|Matrix|Oki|Citizen)') {
+                Set-ItemProperty -Path $_.PSPath -Name "Monitor" -Value "" -Type String -Force -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path $_.PSPath -Name "LastServicedBuild" -Value 30000 -Type DWord -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    Get-Process -Name "E_SM*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+} catch {}
+
+# 2. Wait up to 16s for network stack readiness
 for ($i = 0; $i -lt 8; $i++) {
     $profiles = Get-NetConnectionProfile -EA SilentlyContinue
     if ($profiles) { break }
     Start-Sleep -Seconds 2
 }
 
-# 2. Re-enforce Private network category
+# 3. Re-enforce Private network category
 Get-NetConnectionProfile -EA SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' } | Set-NetConnectionProfile -NetworkCategory Private -EA SilentlyContinue
 
-# 3. Clean volatile HKCU SessionDefaultDevices & Enforce LegacyDefaultPrinterMode
+# 4. Clean volatile HKCU SessionDefaultDevices & Enforce LegacyDefaultPrinterMode
 $winKey = "HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Windows"
 if (Test-Path $winKey) {
     Remove-Item -Path (Join-Path $winKey "SessionDefaultDevices") -Recurse -Force -EA SilentlyContinue
@@ -937,7 +1001,7 @@ if (Test-Path $winKey) {
     Set-ItemProperty -Path $winKey -Name UserSelectedDefault -Value 1 -Type DWord -Force -EA SilentlyContinue
 }
 
-# 4. Check Spooler status - start ONLY if stopped (DO NOT force restart active spooler)
+# 5. Check Spooler status - start ONLY if stopped (DO NOT force restart active spooler)
 try {
     $spState = Get-Service spooler -EA SilentlyContinue
     if ($spState -and $spState.Status -ne 'Running') {
@@ -1021,9 +1085,9 @@ function Fix-CSR {
         Set-SafeReg -Path $path -Name ForceCSREMFDespooling -Value 0 -Type DWord -Force
         Remove-SafeReg -Path $path -Name DisableClientSideRendering
 
-        $csrProv = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
+        $csrProv = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider"
         Set-SafeReg -Path $csrProv -Name RemovePrintersAtLogoff -Value 0 -Type DWord -Force
-        Remove-SafeReg -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider"
+        Remove-SafeReg -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
 
         if (-not $script:IsReadOnlyMode) {
             Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
@@ -1042,7 +1106,7 @@ function Reset-Spooler {
         Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
 
         Write-Log "Ensuring related processes (splwow64, printfilter) are terminated..." -Type "INFO"
-        Get-Process -Name "printfilterpipelinesvc", "splwow64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name "printfilterpipelinesvc", "splwow64", "PrintIsolationHost", "E_SM*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
         Start-Sleep -Seconds 1
 
@@ -5867,9 +5931,12 @@ function Invoke-VerifyMode {
                 $brokenHandleCount++
             }
         }
-        # Split-Brain: Ada bangkai Server di CSR Providers padahal tidak ada koneksi printer sama sekali di HKCU
-        $csrKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers\Servers"
-        $csrSrvCount = if (Test-Path $csrKey) { @(Get-ChildItem -Path $csrKey -ErrorAction SilentlyContinue).Count } else { 0 }
+        # Split-Brain: Ada bangkai Server di CSR Provider padahal tidak ada koneksi printer sama sekali di HKCU
+        $csrKeySingular = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider\Servers"
+        $csrKeyPlural   = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers\Servers"
+        $csrSrvCount = 0
+        if (Test-Path $csrKeySingular) { $csrSrvCount += @(Get-ChildItem -Path $csrKeySingular -ErrorAction SilentlyContinue).Count }
+        if (Test-Path $csrKeyPlural)   { $csrSrvCount += @(Get-ChildItem -Path $csrKeyPlural -ErrorAction SilentlyContinue).Count }
         if ($csrSrvCount -gt 0 -and $activeConns.Count -eq 0) {
             $brokenHandleCount += $csrSrvCount
         }
@@ -6089,8 +6156,11 @@ function Invoke-AnalyzeMode {
                 $brokenHandleCount++
             }
         }
-        $csrKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers\Servers"
-        $csrSrvCount = if (Test-Path $csrKey) { @(Get-ChildItem -Path $csrKey -ErrorAction SilentlyContinue).Count } else { 0 }
+        $csrKeySingular = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider\Servers"
+        $csrKeyPlural   = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers\Servers"
+        $csrSrvCount = 0
+        if (Test-Path $csrKeySingular) { $csrSrvCount += @(Get-ChildItem -Path $csrKeySingular -ErrorAction SilentlyContinue).Count }
+        if (Test-Path $csrKeyPlural)   { $csrSrvCount += @(Get-ChildItem -Path $csrKeyPlural -ErrorAction SilentlyContinue).Count }
         if ($csrSrvCount -gt 0 -and $activeConns.Count -eq 0) {
             $brokenHandleCount += $csrSrvCount
         }
