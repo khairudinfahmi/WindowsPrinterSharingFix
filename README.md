@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20%7C%20Server-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Compatibility"></a>
-    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.3"><img src="https://img.shields.io/badge/Release-v2.4.2-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Version"></a>
+    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.4"><img src="https://img.shields.io/badge/Release-v2.4.4-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Version"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-6366f1?style=for-the-badge" alt="License"></a>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix"><img src="https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-ea580c?style=for-the-badge" alt="Architecture"></a>
   </p>
@@ -26,7 +26,7 @@
     <a href="#option-1-official-windows-installer-recommended"><b>Download Installer</b></a> •
     <a href="#instant-error-code-quick-lookup-matrix"><b>Instant Error Matrix</b></a> •
     <a href="#option-4-unattended-cli-switches-automation--rmm"><b>CLI Automation</b></a> •
-    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.3"><b>Release Notes</b></a>
+    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.4"><b>Release Notes</b></a>
   </p>
 
   <br>
@@ -72,6 +72,27 @@ Fully supports **Windows 10**, **Windows 11 (including 24H2, 25H2, 26H2+)**, **A
    - Selecting a printer automatically copies its UNC path (`\\HOST\PRINTER`) to the Windows Clipboard and offers 1-click local port mapping to bypass Error 0x00000709 / 0x00000006.
 8. **CLI Automation & Diagnostic Operational Modes**:
    - Execute unattended playbooks (`-AllFix`, `-ExtremePath`, `-SilentAllFix`, `-NoPause`) or dry-run inspection modes (`-Verify`, `-Plan`, `-Analyze`, `-Audit`) with standard exit codes (`0` = healthy, `1` = drift/action needed).
+
+---
+
+## What's New in Version 2.4.4
+
+1. **Authoritative Singular CSR Registry Architecture & Rogue Plural Eradication**:
+   - Switched to the authentic native Windows Spooler key: `HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider` (Singular).
+   - Enforces `RemovePrintersAtLogoff = 0` on the genuine key, purges stale server subkeys, and automatically eradicates any rogue plural `...Providers` keys created by previous buggy scripts, preventing `0x00000006` invalid handle errors and ghost printers.
+
+2. **Epson & Dot-Matrix Language Monitor Neutralizer**:
+   - Neutralizes remote RPC deadlocks caused by proprietary language monitors (e.g., `EPSON SIDM BS64MonitorB`) on shared dot-matrix and receipt printers (Epson LX-310, LQ-310, etc.) by setting `Monitor = ""` and routing spool data directly through `winprint.dll`.
+   - Locks `LastServicedBuild = 30000` (DWORD) under `HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Drivers\Version-3\<DriverName>` to prevent Windows Update from overwriting driver configuration.
+
+3. **Epson Status Monitor 3 (`E_SM*`) Process Termination**:
+   - Added `E_SM*` background processes to the active termination lists in Spooler Reset, 10-Layer Repair, and Logon Reconnect tasks, preventing background polling processes from locking network printer handles.
+
+4. **Self-Healing UniDrv Guard in Lifecycle Tasks**:
+   - Upgraded `PrinterFixLogon.ps1` to detect Windows 11 mismatched framework DLLs (`UNIDRVUI.DLL`, `UNIDRV.DLL`, `UNIRES.DLL` build 26100) on Windows 10 clients at user logon and automatically restore native clean DLLs from the Windows DriverStore repository (`ntprint.inf_amd64_*`).
+
+5. **100% Offline Documentation Blob Downloader**:
+   - Embeds the authentic `.ps1` engine directly as Base64 within `documentation.html`, ensuring 1-click offline downloads work seamlessly without browser relative path errors (`file:///C:/src/WindowsPrinterSharingFix.ps1` ERR_FILE_NOT_FOUND).
 
 ---
 
@@ -246,7 +267,7 @@ Quickly identify your Windows network printer error code and match it to its roo
 
 ---
 
-## Menu & Submenu Reference (v2.4.3)
+## Menu & Submenu Reference (v2.4.4)
 
 The main console provides 90 direct execution module codes (`1`–`90`), structured into 8 dedicated categories (73 interactive submenu options) plus an interactive help engine:
 
@@ -257,7 +278,7 @@ The main console provides 90 direct execution module codes (`1`–`90`), structu
 ```text
 ======================================================================================
    WINDOWS PRINTER SHARING FIX  |  Windows Network Printer Repair Tool
-   Version: 2.4.3  |  System: WINDOWS 11 PRO 24H2 26200 64-BIT
+   Version: 2.4.4  |  System: WINDOWS 11 PRO 24H2 26200 64-BIT
    Computer: DESKTOP-OFFICE01  |  User: Administrator
    STATUS: Spooler [RUNNING] | Network [PRIVATE] | SMB Signing [OK] | Pass Sharing [OFF]
 ======================================================================================
