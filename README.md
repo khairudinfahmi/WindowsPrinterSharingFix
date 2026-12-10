@@ -106,6 +106,10 @@ Supports **Windows 10**, **Windows 11 (24H2, 25H2, 26H2+)**, **ARM64**, and **Wi
    - Updated Module `86` (`Invoke-PortMappingDirect`) and Module `96` to detect broken/empty-`InfPath` driver entries, re-register the signed local driver with `Add-PrinterDriver`, bind the printer with `Add-Printer` / `Set-Printer`, and test it live using `Get-PrintConfiguration` plus `Microsoft-Windows-PrintService/Admin` Level 2 event checks.
 5. **Audit & Verify Improvements**:
    - Fixed the V3 file extension filter in `-Audit` (`^\.(dll|exe|gdl|gpd|bud|hlp)$`), added local driver `InfPath` reporting in `-Audit` and `-Analyze`, and expanded `-Verify` on Windows 10 to check `UNIDRV.DLL`, `UNIDRVUI.DLL`, `UNIRES.DLL`, and `.GDL` schemas.
+6. **Local Sharing Model (`ForceGuest`) Detection & Safer Registry Backups (via PR #2 by `@RingoCaviar`)**:
+   - `-Analyze` now inspects `HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\ForceGuest` and alerts you when Guest-only mode (`ForceGuest = 1`) maps local accounts to Guest over SMB.
+   - Added **Submenu 3 -> `[11]`** to switch cleanly between **Classic (`ForceGuest = 0`)** and **Guest only (`ForceGuest = 1`)** after backing up LSA, plus an interactive prompt in Host Repair (`1 -> 3`) while leaving `AllFix` / `-SilentAllFix` non-mutating.
+   - Improved `Backup-Registry` with atomic `*.orig.reg` snapshots + `-LsaOnly` rollback support, and suppressed raw object console output in interactive Verify/Analyze/Audit menus.
 
 ---
 
@@ -298,6 +302,7 @@ Network profile, SMB signing, discovery services, and firewall rules.
 | **8** | **Total Network & DNS Cache Refresh (Flush DNS, NetBIOS & SMB Session Purge)** | `[10] & [27]` | Flushes DNS cache, re-registers DNS, runs `nbtstat -RR`, and clears stale SMB sessions safely without kernel resets. |
 | **9** | **Disable IPv6 Protocol Stack (Use if office LAN is pure IPv4)** | `[19]` | Disables IPv6 bindings on adapters in IPv4-only offices to prevent resolution delays. |
 | **10** | **Install IPP / Mopria Sharing Foundation & Legacy LPR/LPD Protocols** | `[22] & [24]` | Enables Internet Printing Client (IPP) and LPR/LPD features for network MFPs and legacy print servers. |
+| **11** | **Switch local sharing mode (Classic / Guest only)** | `3 -> 11` | Checks `Lsa\ForceGuest` and lets you switch between Classic (`0`, named local accounts) and Guest only (`1`) with automatic LSA-only backup/rollback. |
 
 ---
 

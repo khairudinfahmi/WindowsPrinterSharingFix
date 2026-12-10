@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added an interactive `[Y/n]` prompt after creating a Local Port to bind a signed local driver and create the printer automatically.
 - **Audit & Verify Checks**:
   - Fixed V3 file extension filter in `Invoke-AuditMode` (`^\.(dll|exe|gdl|gpd|bud|hlp)$`), added local driver `InfPath` listing in `-Audit` and `-Analyze`, and checked all 3 `UNI*.DLL` binaries plus `.GDL` files in `-Verify` on Windows 10.
+- **Local Sharing Model (`ForceGuest`) & Registry Backup Safety (PR #2 by `@RingoCaviar`)**:
+  - Added `Get-LocalSharingModel`, `Set-LocalSharingMode`, and `Select-LocalSharingMode` in **Submenu 3 `[11]`** to detect `Lsa\ForceGuest` and switch between Classic (`0`) and Guest only (`1`) with readback verification.
+  - Added `ForceGuest` check to `-Analyze`, interactive host offer in `Fix-HostServerRole` (`1 -> 3`), and non-mutating warning in `AllFix-Core`.
+  - Made `Backup-Registry` first-snapshot writes atomic (`.tmp` copy + move + size check), added `-LsaOnly` backup & LSA-only rollback in `Rollback-Registry`, and suppressed raw object output in interactive `-Verify`/`-Analyze`/`-Audit` menus (`$null =`).
 
 ## [2.4.4] - 2026-11-03
 
