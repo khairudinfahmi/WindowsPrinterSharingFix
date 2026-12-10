@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20%7C%20Server-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Compatibility"></a>
-    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.4"><img src="https://img.shields.io/badge/Release-v2.4.4-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Version"></a>
+    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.5"><img src="https://img.shields.io/badge/Release-v2.4.5-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Version"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-6366f1?style=for-the-badge" alt="License"></a>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix"><img src="https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-ea580c?style=for-the-badge" alt="Architecture"></a>
   </p>
@@ -26,7 +26,7 @@
     <a href="#option-1-official-windows-installer-recommended"><b>Download Installer</b></a> •
     <a href="#instant-error-code-quick-lookup-matrix"><b>Instant Error Matrix</b></a> •
     <a href="#option-4-unattended-cli-switches-automation--rmm"><b>CLI Automation</b></a> •
-    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.4"><b>Release Notes</b></a>
+    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.5"><b>Release Notes</b></a>
   </p>
 
   <br>
@@ -72,6 +72,31 @@ Fully supports **Windows 10**, **Windows 11 (including 24H2, 25H2, 26H2+)**, **A
    - Selecting a printer automatically copies its UNC path (`\\HOST\PRINTER`) to the Windows Clipboard and offers 1-click local port mapping to bypass Error 0x00000709 / 0x00000006.
 8. **CLI Automation & Diagnostic Operational Modes**:
    - Execute unattended playbooks (`-AllFix`, `-ExtremePath`, `-SilentAllFix`, `-NoPause`) or dry-run inspection modes (`-Verify`, `-Plan`, `-Analyze`, `-Audit`) with standard exit codes (`0` = healthy, `1` = drift/action needed).
+
+---
+
+## What's New in Version 2.4.5
+
+1. **Field-Proven 6-Step Win10-to-Win11 `0x00000006` & `splwow64` Permanent Fix (`Module 96` / `-Fix0x006`)**:
+   - Integrates the complete real-world workflow proven to solve persistent `0x00000006` (`ERROR_INVALID_HANDLE`) and `splwow64.exe - Entry Point Not Found (RtlLogUnexpectedCodepath)` errors when Windows 10 clients connect to Windows 11 24H2/25H2/26H2 (Build 26100+) shared printers (such as Epson LX-310).
+   - Accessible from **Submenu 2 (`[10]`)**, **Submenu 7 (`[6]`)**, direct code **`96` / `fix0x006`**, or unattended CLI:
+     ```powershell
+     .\WindowsPrinterSharingFix.ps1 -Fix0x006 -ServerIP 192.168.11.26 -ShareName epsonlx310sri -DriverName "EPSON LX-310 ESC/P"
+     ```
+
+2. **OS-Aware `PackagePointAndPrintOnly` Anti-Reinfection Lock**:
+   - Eliminates the #1 root cause of `0x00000006` recurrence: on **Windows 10 (`Build < 22000`)**, enforces **`PackagePointAndPrintOnly = 1`** across `Fix-AdvancedPointAndPrint`, `PrinterFixReapply.ps1`, `PrinterFixLogon.ps1`, `-Verify`, `-Analyze`, `-Plan`, and GPO detection so Windows 11 24H2+ hosts can never silently re-overwrite native Win10 `UNIDRV*.DLL` files again.
+   - On **Windows 11+ (`Build >= 22000`)**, retains `PackagePointAndPrintOnly = 0` for full V3 driver host/client compatibility.
+
+3. **Full 10-File Native UNIDRV/GDL Restore + `Old\` & `*.BUD` Cache Purge (`Restore-Win10UnidrvCore`)**:
+   - Dynamically locates `ntprint.inf_amd64_*\Amd64` folders verified to contain `UNIDRV.DLL` (sorted by `UNIDRV.DLL` timestamp), unconditionally restores all 10 framework files (`UNIDRV.DLL`, `UNIDRVUI.DLL`, `UNIRES.DLL`, `UNIDRV.HLP`, `STDDTYPE.GDL`, `STDNAMES.GPD`, `STDSCHEM.GDL`, `STDSCHMX.GDL`, `PSCRIPT5.DLL`, `PS5UI.DLL`), removes stale `spool\DRIVERS\x64\3\Old\`, and purges compiled `*.BUD` binary caches (e.g., `EBSD051M.BUD`) so Unidrv cleanly recompiles from native Win10 schemas.
+   - Upgraded `PrinterFixLogon.ps1` self-healing guard to detect any Build `>= 22000` DLL or missing `.GDL` schema on Win10 and kill `splwow64`/`PrintIsolationHost`/`E_SM*` before restoring.
+
+4. **Signed Local Driver (`InfPath`) Recovery, 1-Click Local-Port Printer Binding & Live `Get-PrintConfiguration` Verification**:
+   - Upgraded `Invoke-PortMappingDirect` (Module 86) and Module 96 to detect broken/empty-`InfPath` Point-and-Print drivers, cleanly re-register signed local drivers via `Add-PrinterDriver`, automatically bind the printer (`Add-Printer`/`Set-Printer`), and verify live via `Get-PrintConfiguration` + `Microsoft-Windows-PrintService/Admin` Level 2 event inspection (0 errors).
+
+5. **Diagnostic & Audit Mode Hardening**:
+   - Fixed V3 framework file enumeration regex in `-Audit` (`^\.(dll|exe|gdl|gpd|bud|hlp)$`), added driver `InfPath` signature audit in `-Audit` & `-Analyze`, and expanded `-Verify` on Win10 to validate all 3 `UNI*.DLL` binaries and `.GDL` schemas.
 
 ---
 
@@ -267,7 +292,7 @@ Quickly identify your Windows network printer error code and match it to its roo
 
 ---
 
-## Menu & Submenu Reference (v2.4.4)
+## Menu & Submenu Reference (v2.4.5)
 
 The main console provides 90 direct execution module codes (`1`–`90`), structured into 8 dedicated categories (73 interactive submenu options) plus an interactive help engine:
 
@@ -278,7 +303,7 @@ The main console provides 90 direct execution module codes (`1`–`90`), structu
 ```text
 ======================================================================================
    WINDOWS PRINTER SHARING FIX  |  Windows Network Printer Repair Tool
-   Version: 2.4.4  |  System: WINDOWS 11 PRO 24H2 26200 64-BIT
+   Version: 2.4.5  |  System: WINDOWS 11 PRO 24H2 26200 64-BIT
    Computer: DESKTOP-OFFICE01  |  User: Administrator
    STATUS: Spooler [RUNNING] | Network [PRIVATE] | SMB Signing [OK] | Pass Sharing [OFF]
 ======================================================================================

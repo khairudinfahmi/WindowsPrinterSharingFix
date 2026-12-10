@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows Printer Sharing Fix - v2.4.4
+    Windows Printer Sharing Fix - v2.4.5
     @KHAIRUDINFAHMI
 
 .PARAMETER nuke
@@ -21,6 +21,9 @@
 
 .PARAMETER Verify
     Verify mode (read-only) - quick check of all expected fix values & services.
+
+.PARAMETER Fix0x006
+    End-to-end Win10-to-Win11 0x00000006 & splwow64 fix (UNIDRV/GDL restore, BUD/Old purge, PackagePointAndPrintOnly lock, signed driver & Local Port binding + live verification).
 #>
 
 param(
@@ -34,12 +37,17 @@ param(
     [Alias('AuditReport', 'ExportAudit')][switch]$Audit,
     [Alias('Planning', 'DryRun', 'Simulation')][switch]$Plan,
     [Alias('Check', 'VerifyFixes')][switch]$Verify,
+    [Alias('Fix0x00000006', 'FixWin10Unidrv')][switch]$Fix0x006,
+    [string]$ServerIP,
+    [string]$ShareName,
+    [string]$PrinterName,
+    [string]$DriverName,
     [switch]$NoPause
 )
 
 $DebugPreference = 'SilentlyContinue'
 
-$script:version    = "2.4.4"
+$script:version    = "2.4.5"
 $script:backupDir  = "C:\WindowsPrinterSharingFixBackup"
 $script:silentNuke = $nuke
 $script:NoPause    = [bool]$NoPause
@@ -379,6 +387,11 @@ function Restart-Elevated {
     if ($script:IsAuditMode)   { $forwardArgs += "-Audit" }
     if ($script:IsPlanMode)    { $forwardArgs += "-Plan" }
     if ($script:IsVerifyMode)  { $forwardArgs += "-Verify" }
+    if ($Fix0x006)             { $forwardArgs += "-Fix0x006" }
+    if ($ServerIP)             { $forwardArgs += "-ServerIP `"$($ServerIP -replace '"','"')`"" }
+    if ($ShareName)            { $forwardArgs += "-ShareName `"$($ShareName -replace '"','"')`"" }
+    if ($PrinterName)          { $forwardArgs += "-PrinterName `"$($PrinterName -replace '"','"')`"" }
+    if ($DriverName)           { $forwardArgs += "-DriverName `"$($DriverName -replace '"','"')`"" }
     if ($script:NoPause)       { $forwardArgs += "-NoPause" }
 
     if ($script:isExe) {
@@ -488,6 +501,457 @@ function Optimize-HostPrinters {
     } catch {}
 }
 
+function Restore-Win10UnidrvCore {
+    <#
+    .SYNOPSIS
+        Restores native Windows 10 V3 UNIDRV/GDL/PSCRIPT5 framework binaries from DriverStore
+        and purges stale Old\ and compiled *.BUD caches to eliminate Error 0x00000006 & splwow64 crashes.
+    #>
+    [CmdletBinding()]
+    param(
+        [switch]$ForceRestore,
+        [switch]$SkipServiceControl,
+        [switch]$Silent
+    )
+
+    if ($script:IsPlanMode) {
+        Write-Host "  [PLAN] Would restore native Win10 UNIDRV/GDL/PSCRIPT5 core binaries from DriverStore and purge Old\ + *.BUD caches." -ForegroundColor Cyan
+        return $true
+    }
+    if ($script:IsReadOnlyMode) { return $true }
+
+    $isWin10 = ($script:buildNumber -lt 22000)
+    $dstDir = Join-Path $env:WINDIR "System32\spool\DRIVERS\x64\3"
+
+    if (-not $isWin10 -and (-not $ForceRestore)) {
+        if (Test-Path $dstDir) {
+            Get-ChildItem -Path $dstDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -eq 0 } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+        return $true
+    }
+
+    $isEN = ($script:lang -eq "EN")
+    try {
+        if (-not $SkipServiceControl) {
+            Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+            Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
+                Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+        }
+
+        if (-not (Test-Path $dstDir)) {
+            New-Item -Path $dstDir -ItemType Directory -Force | Out-Null
+        }
+
+        # Remove zero-byte corrupted files
+        Get-ChildItem -Path $dstDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -eq 0 } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+
+        # Dynamically locate local Windows ntprint.inf Amd64 folder containing UNIDRV.DLL
+        $driverStore = Join-Path $env:WINDIR "System32\DriverStore\FileRepository"
+        $srcDir = $null
+        if (Test-Path $driverStore) {
+            $ntprintDirs = Get-ChildItem -Path $driverStore -Directory -Filter "ntprint.inf_amd64_*" -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName "Amd64" } |
+                Where-Object { Test-Path (Join-Path $_ "UNIDRV.DLL") }
+            if ($ntprintDirs) {
+                $srcDir = $ntprintDirs |
+                    Sort-Object { (Get-Item (Join-Path $_ "UNIDRV.DLL")).LastWriteTime } -Descending |
+                    Select-Object -First 1
+            }
+        }
+
+        $restoredCount = 0
+        if ($srcDir) {
+            $coreFiles = @(
+                "UNIDRV.DLL",
+                "UNIDRVUI.DLL",
+                "UNIRES.DLL",
+                "UNIDRV.HLP",
+                "STDDTYPE.GDL",
+                "STDNAMES.GPD",
+                "STDSCHEM.GDL",
+                "STDSCHMX.GDL",
+                "PSCRIPT5.DLL",
+                "PS5UI.DLL"
+            )
+            foreach ($vf in $coreFiles) {
+                $srcPath = Join-Path $srcDir $vf
+                $dstPath = Join-Path $dstDir $vf
+                if (Test-Path $srcPath) {
+                    try {
+                        if (Test-Path $dstPath) {
+                            $item = Get-Item -Path $dstPath -Force -ErrorAction SilentlyContinue
+                            if ($item -and $item.IsReadOnly) { $item.IsReadOnly = $false }
+                        }
+                        Copy-Item -Path $srcPath -Destination $dstPath -Force -ErrorAction Stop
+                        $restoredCount++
+                        if ($script:IsDebugMode) {
+                            Write-Host "  [DEBUG][RESTORED] $vf <- $srcDir" -ForegroundColor DarkGreen
+                        }
+                    } catch {
+                        Write-Log "Failed restoring $vf : $($_.Exception.Message)" -Type "WARNING" -NoConsole
+                    }
+                }
+            }
+            Write-Log "Restored $restoredCount native Win10 V3 framework files from $srcDir." -Type "SUCCESS" -NoConsole
+            if (-not $Silent) {
+                Write-Host $(if ($isEN) { "  [+] Restored $restoredCount native Win10 UNIDRV/GDL/PSCRIPT5 framework files from DriverStore." } else { "  [+] Memulihkan $restoredCount file inti UNIDRV/GDL/PSCRIPT5 asli Win10 dari DriverStore." }) -ForegroundColor Green
+            }
+        } else {
+            Write-Log "ntprint.inf_amd64_*\Amd64\UNIDRV.DLL not found in local DriverStore." -Type "WARNING" -NoConsole
+            if (-not $Silent) {
+                Write-Host $(if ($isEN) { "  [!] Local ntprint.inf_amd64_*\Amd64\UNIDRV.DLL not found in DriverStore." } else { "  [!] Folder ntprint.inf_amd64_*\Amd64\UNIDRV.DLL tidak ditemukan di DriverStore." }) -ForegroundColor Yellow
+            }
+        }
+
+        # Remove stale Old folder and compiled *.BUD binary Unidrv caches (e.g. EBSD051M.BUD)
+        $oldDir = Join-Path $dstDir "Old"
+        if (Test-Path $oldDir) {
+            Remove-Item -Path $oldDir -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Log "Removed stale spool\DRIVERS\x64\3\Old folder." -Type "INFO" -NoConsole
+        }
+        $budFiles = @(Get-ChildItem -Path $dstDir -Filter "*.BUD" -File -ErrorAction SilentlyContinue)
+        if ($budFiles.Count -gt 0) {
+            foreach ($bf in $budFiles) {
+                Remove-Item -Path $bf.FullName -Force -ErrorAction SilentlyContinue
+            }
+            Write-Log "Purged $($budFiles.Count) stale *.BUD Unidrv binary cache file(s)." -Type "INFO" -NoConsole
+            if (-not $Silent) {
+                Write-Host $(if ($isEN) { "  [+] Purged Old\ folder & $($budFiles.Count) stale *.BUD Unidrv binary cache file(s)." } else { "  [+] Membersihkan folder Old\ & $($budFiles.Count) file cache biner *.BUD Unidrv." }) -ForegroundColor Green
+            }
+        }
+
+        if (-not $SkipServiceControl) {
+            Start-Service -Name Spooler -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+        }
+        return $true
+    } catch {
+        Write-Log "Restore-Win10UnidrvCore exception: $($_.Exception.Message)" -Type "ERROR" -NoConsole
+        if (-not $SkipServiceControl) {
+            Start-Service -Name Spooler -ErrorAction SilentlyContinue
+        }
+        return $false
+    }
+}
+
+function Invoke-SignedLocalPrinterBinding {
+    <#
+    .SYNOPSIS
+        Validates/re-registers a signed local printer driver (InfPath check), binds a local printer
+        to a Local UNC Port, neutralizes dot-matrix language monitors, and runs live Get-PrintConfiguration
+        + PrintService/Admin Level 2 event verification.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$PortName,
+        [string]$DriverName,
+        [string]$PrinterName,
+        [string]$ServerIP
+    )
+
+    $isEN = ($script:lang -eq "EN")
+    if ($script:IsPlanMode) {
+        Write-Host "  [PLAN] Would validate signed driver '$DriverName', bind Local Port '$PortName', and verify via Get-PrintConfiguration." -ForegroundColor Cyan
+        return $true
+    }
+    if ($script:IsReadOnlyMode) { return $true }
+
+    # Interactive driver picker if DriverName omitted
+    if ([string]::IsNullOrWhiteSpace($DriverName)) {
+        $installedDrivers = @(Get-PrinterDriver -ErrorAction SilentlyContinue | Sort-Object Name)
+        if ($installedDrivers.Count -gt 0) {
+            Write-Host ""
+            Write-Host $(if ($isEN) { "  INSTALLED LOCAL PRINTER DRIVERS:" } else { "  DAFTAR DRIVER PRINTER LOKAL TERPASANG:" }) -ForegroundColor Cyan
+            for ($idx = 0; $idx -lt $installedDrivers.Count; $idx++) {
+                $dObj = $installedDrivers[$idx]
+                $infStatus = if ([string]::IsNullOrWhiteSpace($dObj.InfPath)) { "[NO INF - WILL REPAIR]" } else { "[SIGNED]" }
+                $colorTag = if ([string]::IsNullOrWhiteSpace($dObj.InfPath)) { "Yellow" } else { "White" }
+                Write-Host ("  [{0,2}] {1,-45} {2}" -f ($idx + 1), $dObj.Name, $infStatus) -ForegroundColor $colorTag
+            }
+            Write-Host ""
+            $drvChoice = Read-Host $(if ($isEN) { "  [?] Pick driver number [1-$($installedDrivers.Count)] OR type exact Driver Name (e.g. EPSON LX-310 ESC/P)" } else { "  [?] Pilih nomor driver [1-$($installedDrivers.Count)] ATAU ketik Nama Driver persis (cth: EPSON LX-310 ESC/P)" })
+            if ([string]::IsNullOrWhiteSpace($drvChoice)) { return $false }
+            $drvChoice = $drvChoice.Trim()
+            if ($drvChoice -match '^\d+$' -and [int]$drvChoice -ge 1 -and [int]$drvChoice -le $installedDrivers.Count) {
+                $DriverName = $installedDrivers[[int]$drvChoice - 1].Name
+            } else {
+                $DriverName = $drvChoice
+            }
+        } else {
+            $DriverName = Read-Host $(if ($isEN) { "  [?] Enter exact local Driver Name (e.g. EPSON LX-310 ESC/P)" } else { "  [?] Masukkan Nama Driver lokal yang persis (cth: EPSON LX-310 ESC/P)" })
+            if ([string]::IsNullOrWhiteSpace($DriverName)) { return $false }
+            $DriverName = $DriverName.Trim()
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($ServerIP) -and $PortName -match '^\\\\([^\\]+)\\') {
+        $ServerIP = $Matches[1]
+    }
+    $defaultPrnName = if ($ServerIP) { "$DriverName ($ServerIP)" } else { "$DriverName (Shared Local Port)" }
+    if ([string]::IsNullOrWhiteSpace($PrinterName)) {
+        $inputPrn = Read-Host $(if ($isEN) { "  [?] Printer Display Name [Press Enter for: $defaultPrnName]" } else { "  [?] Nama Tampilan Printer [Tekan Enter untuk: $defaultPrnName]" })
+        $PrinterName = if ([string]::IsNullOrWhiteSpace($inputPrn)) { $defaultPrnName } else { $inputPrn.Trim() }
+    }
+
+    # Ensure signed local driver is registered (repair empty InfPath Point-and-Print driver)
+    $existingDriver = Get-PrinterDriver -Name $DriverName -ErrorAction SilentlyContinue
+    if (-not $existingDriver -or [string]::IsNullOrWhiteSpace($existingDriver.InfPath)) {
+        try {
+            if ($existingDriver) {
+                $usedBy = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.DriverName -eq $DriverName }
+                if (-not $usedBy) {
+                    Remove-PrinterDriver -Name $DriverName -ErrorAction SilentlyContinue
+                }
+            }
+            Add-PrinterDriver -Name $DriverName -ErrorAction Stop
+            Write-Log "Registered signed local driver: $DriverName" -Type "SUCCESS" -NoConsole
+            Write-Host $(if ($isEN) { "  [+] Installed signed local driver: $DriverName" } else { "  [+] Driver lokal bertanda tangan berhasil didaftarkan: $DriverName" }) -ForegroundColor Green
+        } catch {
+            if (-not (Get-PrinterDriver -Name $DriverName -ErrorAction SilentlyContinue)) {
+                Write-Log "Driver '$DriverName' not found in local DriverStore: $($_.Exception.Message)" -Type "ERROR" -NoConsole
+                Write-Host $(if ($isEN) { "  [-] WARNING: Driver '$DriverName' is not in local DriverStore." } else { "  [-] PERINGATAN: Driver '$DriverName' tidak ditemukan di DriverStore lokal." }) -ForegroundColor Red
+                Write-Host $(if ($isEN) { "      Please install the x64 vendor driver locally on this PC first, then re-run." } else { "      Silakan instal driver resmi x64 dari vendor di PC ini terlebih dahulu, lalu jalankan ulang." }) -ForegroundColor Yellow
+                return $false
+            }
+        }
+    } else {
+        Write-Host $(if ($isEN) { "  [+] Signed Local Driver OK: $DriverName ($($existingDriver.InfPath))" } else { "  [+] Driver Lokal Terverifikasi OK: $DriverName ($($existingDriver.InfPath))" }) -ForegroundColor Green
+    }
+
+    # Neutralize Epson / Dot-Matrix Language Monitor if applicable
+    if ($DriverName -match '(?i)(Epson|LX|LQ|FX|Dot|Generic|Receipt|POS|Matrix|Oki|Citizen)') {
+        foreach ($envKey in @(
+            "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Drivers\Version-3\$DriverName",
+            "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows NT x86\Drivers\Version-3\$DriverName"
+        )) {
+            if (Test-Path $envKey) {
+                Set-SafeReg -Path $envKey -Name "Monitor" -Value "" -Type String -Force
+                Set-SafeReg -Path $envKey -Name "LastServicedBuild" -Value 30000 -Type DWord -Force
+            }
+        }
+    }
+
+    # Ensure Local Port exists
+    if (-not (Get-PrinterPort -Name $PortName -ErrorAction SilentlyContinue)) {
+        try {
+            Add-PrinterPort -Name $PortName -ErrorAction Stop
+            Write-Host $(if ($isEN) { "  [+] Created Local Port: $PortName" } else { "  [+] Port Lokal berhasil dibuat: $PortName" }) -ForegroundColor Green
+        } catch {
+            $portRegPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports"
+            if (-not (Test-Path $portRegPath)) { New-Item -Path $portRegPath -Force | Out-Null }
+            Set-SafeReg -Path $portRegPath -Name $PortName -Value "" -Type String -Force
+            Restart-Service -Name Spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            Write-Host $(if ($isEN) { "  [+] Created Local Port via Registry Bypass: $PortName" } else { "  [+] Port Lokal berhasil dibuat via Bypass Registri: $PortName" }) -ForegroundColor Green
+        }
+    } else {
+        Write-Host $(if ($isEN) { "  [+] Local Port OK: $PortName" } else { "  [+] Port Lokal OK: $PortName" }) -ForegroundColor Green
+    }
+
+    # Create or update the local printer bound to the Local Port
+    try {
+        if (-not (Get-Printer -Name $PrinterName -ErrorAction SilentlyContinue)) {
+            Add-Printer -Name $PrinterName -DriverName $DriverName -PortName $PortName -ErrorAction Stop
+            Write-Host $(if ($isEN) { "  [+] Added Local-Port Printer: $PrinterName" } else { "  [+] Printer Port Lokal berhasil ditambahkan: $PrinterName" }) -ForegroundColor Green
+        } else {
+            Set-Printer -Name $PrinterName -DriverName $DriverName -PortName $PortName -ErrorAction Stop
+            Write-Host $(if ($isEN) { "  [+] Updated Local-Port Printer: $PrinterName" } else { "  [+] Printer Port Lokal berhasil diperbarui: $PrinterName" }) -ForegroundColor Green
+        }
+        if ($DriverName -match '(?i)(Epson|LX|LQ|FX|Dot|Generic|Receipt|POS|Matrix|Oki|Citizen)') {
+            Set-Printer -Name $PrinterName -PrintProcessor "winprint" -ErrorAction SilentlyContinue
+        }
+    } catch {
+        Write-Log "Failed binding printer '$PrinterName': $($_.Exception.Message)" -Type "ERROR"
+        Write-Host $(if ($isEN) { "  [-] Failed to add/update printer '$PrinterName': $($_.Exception.Message)" } else { "  [-] Gagal menambahkan/memperbarui printer '$PrinterName': $($_.Exception.Message)" }) -ForegroundColor Red
+        return $false
+    }
+
+    # Live End-to-End Verification (UNI*.DLL table + Get-PrintConfiguration + PrintService/Admin Level 2)
+    Write-Host ""
+    Write-Host $(if ($isEN) { "  [*] Running Live End-to-End Verification (UNIDRVUI / DEVMODE / PrintService)..." } else { "  [*] Menjalankan Verifikasi Langsung End-to-End (UNIDRVUI / DEVMODE / PrintService)..." }) -ForegroundColor Yellow
+
+    $dstDir = Join-Path $env:WINDIR "System32\spool\DRIVERS\x64\3"
+    if (Test-Path $dstDir) {
+        $uniFiles = Get-ChildItem -Path (Join-Path $dstDir "UNI*.DLL") -ErrorAction SilentlyContinue | ForEach-Object {
+            [PSCustomObject]@{
+                File        = $_.Name
+                FileVersion = $_.VersionInfo.FileVersion
+            }
+        }
+        if ($uniFiles) {
+            $uniFiles | Format-Table -AutoSize | Out-String | ForEach-Object { Write-Host $_ -ForegroundColor Gray }
+        }
+    }
+
+    $t0 = Get-Date
+    $verifyOk = $true
+    try {
+        $p  = Get-Printer -Name $PrinterName -ErrorAction Stop
+        $pc = Get-PrintConfiguration -PrinterName $PrinterName -ErrorAction Stop
+        Write-Host "  [+] Printer Status : $($p.PrinterStatus)" -ForegroundColor Green
+        Write-Host "  [+] Port Name      : $($p.PortName)" -ForegroundColor Green
+        Write-Host "  [+] Paper Size     : $($pc.PaperSize)" -ForegroundColor Green
+    } catch {
+        $verifyOk = $false
+        Write-Host "  [-] Live Get-PrintConfiguration failed: $($_.Exception.Message)" -ForegroundColor Red
+    }
+
+    $recentErrs = Get-WinEvent -FilterHashtable @{
+        LogName   = "Microsoft-Windows-PrintService/Admin"
+        Level     = 2
+        StartTime = $t0
+    } -ErrorAction SilentlyContinue
+
+    if ($recentErrs) {
+        Write-Host $(if ($isEN) { "`n  [-] WARNING: PrintService Level 2 errors detected during verification:" } else { "`n  [-] PERINGATAN: Terdeteksi error PrintService Level 2 saat verifikasi:" }) -ForegroundColor Red
+        $recentErrs | ForEach-Object {
+            Write-Host "      [$($_.TimeCreated)] EventID $($_.Id): $($_.Message -replace '\r?\n', ' ')" -ForegroundColor Red
+        }
+        return $false
+    } elseif ($verifyOk) {
+        Write-Host $(if ($isEN) { "`n  [+] SUCCESS: Fix verified with 0 PrintService errors!" } else { "`n  [+] SUKSES: Perbaikan terverifikasi dengan 0 error PrintService!" }) -ForegroundColor Green
+        Write-Host $(if ($isEN) { "  [!] IMPORTANT: Print directly to '$PrinterName'. Do NOT double-click $PortName in Explorer." } else { "  [!] PENTING: Cetak langsung ke '$PrinterName'. JANGAN double-click $PortName di File Explorer." }) -ForegroundColor Cyan
+        return $true
+    }
+    return $false
+}
+
+function Repair-Win10ToWin11Printer0x006 {
+    <#
+    .SYNOPSIS
+        Field-Proven 6-Step End-to-End Fix for Printer Error 0x00000006 & splwow64 Entry Point Not Found
+        on Windows 10 clients connecting to Windows 11 24H2/25H2/26H2 (Build 26100+) print hosts.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$ServerIP,
+        [string]$ShareName,
+        [string]$PrinterName,
+        [string]$DriverName
+    )
+
+    $isEN = ($script:lang -eq "EN")
+    Write-Host "`n  ======================================================================" -ForegroundColor Cyan
+    Write-Host $(if ($isEN) { "     FIX ERROR 0x00000006 & splwow64 ENTRY POINT (WIN10 -> WIN11 24H2+)" } else { "     FIX ERROR 0x00000006 & splwow64 ENTRY POINT (WIN10 -> WIN11 24H2+)" }) -ForegroundColor Yellow
+    Write-Host "  ======================================================================" -ForegroundColor Cyan
+
+    if ($script:IsPlanMode) {
+        Write-Host "  [PLAN] Would stop Spooler/splwow64/PrintIsolationHost, restore 10 Win10 UNIDRV/GDL/PSCRIPT5 files, purge Old\ & *.BUD, clean CSR server cache, lock PackagePointAndPrintOnly=1 (Win10), bind Local Port + signed driver, and verify live via Get-PrintConfiguration." -ForegroundColor Cyan
+        return
+    }
+    if ($script:IsReadOnlyMode) { return }
+
+    # Resolve target UNC if not supplied via parameters
+    if ([string]::IsNullOrWhiteSpace($ServerIP) -or [string]::IsNullOrWhiteSpace($ShareName)) {
+        Write-Host ""
+        if ($isEN) {
+            Write-Host "  SELECT TARGET PRINTER SOURCE:" -ForegroundColor Cyan
+            Write-Host "  [1] Auto-Scan Remote Host & Pick Printer from List (Recommended)" -ForegroundColor Green
+            Write-Host "  [2] Enter Host IP & Printer Share Name Manually" -ForegroundColor White
+            Write-Host "  [B] Back" -ForegroundColor Cyan
+            $srcChoice = Read-Host "  Select option [1-2, B]"
+        } else {
+            Write-Host "  PILIH SUMBER PRINTER TARGET:" -ForegroundColor Cyan
+            Write-Host "  [1] Pindai Host & Pilih Printer dari Daftar Otomatis (Rekomendasi)" -ForegroundColor Green
+            Write-Host "  [2] Masukkan IP Host & Nama Share Printer Secara Manual" -ForegroundColor White
+            Write-Host "  [B] Kembali" -ForegroundColor Cyan
+            $srcChoice = Read-Host "  Pilih opsi [1-2, B]"
+        }
+        if ($null -eq $srcChoice) { return }
+        $srcChoice = $srcChoice.Trim()
+        if ($srcChoice -match '^(b|0|back|kembali)$') { return }
+
+        if ($srcChoice -eq '1') {
+            $pickedUNC = Select-RemotePrinterInteractive -ActionName "Fix 0x00000006" -ReturnUNCImmediately $true
+            if (-not $pickedUNC) { return }
+            if ($pickedUNC -match '^\\\\([^\\]+)\\(.+)$') {
+                $ServerIP  = $Matches[1]
+                $ShareName = $Matches[2]
+            } else {
+                Write-Host "  [-] Invalid UNC path returned: $pickedUNC" -ForegroundColor Red
+                return
+            }
+        } else {
+            $ServerIP = Read-Host $(if ($isEN) { "  [?] Target Win11 Host IP or Hostname (e.g. 192.168.11.26)" } else { "  [?] Alamat IP atau Hostname Host Win11 (contoh: 192.168.11.26)" })
+            if ([string]::IsNullOrWhiteSpace($ServerIP)) { return }
+            $ShareName = Read-Host $(if ($isEN) { "  [?] Exact Printer Share Name (e.g. epsonlx310sri)" } else { "  [?] Nama Share Printer persis (contoh: epsonlx310sri)" })
+            if ([string]::IsNullOrWhiteSpace($ShareName)) { return }
+        }
+    }
+
+    $ServerIP  = $ServerIP.Trim().TrimStart('\')
+    $ShareName = $ShareName.Trim().TrimStart('\')
+    $portName  = "\\$ServerIP\$ShareName"
+
+    Write-Host ""
+    Write-Host "  Target UNC : $portName" -ForegroundColor Cyan
+    Write-Log "Starting Repair-Win10ToWin11Printer0x006 for $portName" -Type "INFO" -NoConsole
+
+    # [1/6] Stop Print Spooler and handle-holding processes
+    Write-Host $(if ($isEN) { "`n  [1/6] Stopping Spooler, splwow64, PrintIsolationHost & E_SM*..." } else { "`n  [1/6] Menghentikan Spooler, splwow64, PrintIsolationHost & E_SM*..." }) -ForegroundColor Yellow
+    Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+    Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+
+    # [2/6] Restore native Windows 10 UNIDRV/GDL/PSCRIPT5 binaries & purge Old\ + *.BUD caches
+    Write-Host $(if ($isEN) { "  [2/6] Restoring native UNIDRV/GDL framework binaries & purging Old\ / *.BUD caches..." } else { "  [2/6] Memulihkan file inti UNIDRV/GDL asli & membersihkan cache Old\ / *.BUD..." }) -ForegroundColor Yellow
+    Restore-Win10UnidrvCore -SkipServiceControl | Out-Null
+
+    # [3/6] Clean stale Client Side Rendering cache for the remote print server (targeted)
+    Write-Host $(if ($isEN) { "  [3/6] Cleaning Client Side Rendering (CSR) cache for $ServerIP..." } else { "  [3/6] Membersihkan cache Client Side Rendering (CSR) untuk $ServerIP..." }) -ForegroundColor Yellow
+    $csrCleaned = $false
+    foreach ($csrRoot in @(
+        "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider",
+        "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
+    )) {
+        $srvKey = Join-Path $csrRoot "Servers\$ServerIP"
+        if (Test-Path $srvKey) {
+            Remove-SafeReg -Path $srvKey
+            $csrCleaned = $true
+        }
+        if (Test-Path $csrRoot) {
+            Get-ChildItem -Path $csrRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' } | ForEach-Object {
+                $sidConnPath = Join-Path $_.PSPath "Printers\Connections"
+                if (Test-Path $sidConnPath) {
+                    Get-ChildItem -Path $sidConnPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "*,$ServerIP,*" } | ForEach-Object {
+                        Remove-SafeReg -Path $_.PSPath
+                        $csrCleaned = $true
+                    }
+                }
+            }
+        }
+    }
+    Remove-SafeReg -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
+    if ($csrCleaned) {
+        Write-Host $(if ($isEN) { "  [+] Purged stale CSR cache for $ServerIP." } else { "  [+] Cache CSR usang untuk $ServerIP berhasil dibersihkan." }) -ForegroundColor Green
+    } else {
+        Write-Host $(if ($isEN) { "  [+] CSR cache for $ServerIP already clean." } else { "  [+] Cache CSR untuk $ServerIP sudah bersih." }) -ForegroundColor Green
+    }
+
+    # [4/6] Lock Point and Print on Win10 so Win11 24H2+ cannot overwrite Win10 UNIDRV DLLs again
+    $isWin10 = ($script:buildNumber -lt 22000)
+    $pkgVal = if ($isWin10) { 1 } else { 0 }
+    Write-Host $(if ($isEN) { "  [4/6] Configuring PackagePointAndPrintOnly = $pkgVal (OS-aware UNIDRV overwrite lock)..." } else { "  [4/6] Mengatur PackagePointAndPrintOnly = $pkgVal (proteksi anti-timpa UNIDRV sesuai OS)..." }) -ForegroundColor Yellow
+    $pnpKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"
+    if (-not (Test-Path $pnpKey)) { New-Item -Path $pnpKey -Force | Out-Null }
+    Set-SafeReg -Path $pnpKey -Name "PackagePointAndPrintOnly" -Value $pkgVal -Type DWord -Force
+    if ($isWin10) {
+        Write-Host $(if ($isEN) { "  [+] Protected Windows 10 UNIDRV DLLs from Win11 24H2+ non-package overwrites." } else { "  [+] DLL UNIDRV Windows 10 dikunci agar tidak tertimpa ulang oleh host Win11 24H2+." }) -ForegroundColor Green
+    }
+
+    # [5/6] Start Spooler, validate signed local driver, create Local Port & bind printer
+    Write-Host $(if ($isEN) { "  [5/6] Starting Print Spooler & binding signed local driver to Local Port..." } else { "  [5/6] Menyalakan Print Spooler & menautkan driver lokal bertanda tangan ke Port Lokal..." }) -ForegroundColor Yellow
+    Start-Service -Name Spooler -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+
+    # [6/6] Bind signed local driver + create/update printer + live Get-PrintConfiguration verification
+    Invoke-SignedLocalPrinterBinding -PortName $portName -DriverName $DriverName -PrinterName $PrinterName -ServerIP $ServerIP | Out-Null
+}
+
 function Repair-Deep0x00000006AndV3Driver {
     <#
     .SYNOPSIS
@@ -515,7 +979,7 @@ function Repair-Deep0x00000006AndV3Driver {
             Stop-Service -Name spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
             Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
                 Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 600
+            Start-Sleep -Seconds 2
         } catch {}
 
         # --- LAYER 2: Purge HKLM Stale Remote Server / Connection Keys (Singular Provider + SYSTEM LanMan) ---
@@ -614,43 +1078,8 @@ function Repair-Deep0x00000006AndV3Driver {
             Set-SafeReg -Path $proc32 -Name "Driver" -Value "winprint.dll" -Type String -Force
         }
 
-        # --- LAYER 6: V3 Driver Framework Integrity Check & Self-Healing (Subfolder \Amd64\ Aware) ---
-        $isWin10Client = ($script:buildNumber -lt 22000)
-        $spoolV3Dir = Join-Path $env:WINDIR "System32\spool\drivers\x64\3"
-        if (Test-Path $spoolV3Dir) {
-            Get-ChildItem -Path $spoolV3Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -eq 0 } |
-                Remove-Item -Force -ErrorAction SilentlyContinue
-
-            if ($isWin10Client) {
-                $driverStore = Join-Path $env:WINDIR "System32\DriverStore\FileRepository"
-                if (Test-Path $driverStore) {
-                    $ntprintDirs = Get-ChildItem -Path $driverStore -Directory -Filter "ntprint.inf_amd64_*" -ErrorAction SilentlyContinue |
-                        Sort-Object LastWriteTime -Descending
-                    if ($ntprintDirs -and $ntprintDirs.Count -gt 0) {
-                        $goodSource = $ntprintDirs[0].FullName
-                        $v3Files = @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL", "UNIDRV.HLP", "STDNAMES.GPD", "PSCRIPT5.DLL", "PS5UI.DLL")
-                        foreach ($vf in $v3Files) {
-                            $srcObj = Get-ChildItem -Path $goodSource -Filter $vf -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
-                            $dstFile = Join-Path $spoolV3Dir $vf
-                            if ($srcObj) {
-                                try {
-                                    $needCopy = (-not (Test-Path $dstFile))
-                                    $dstBuild = 0
-                                    if (-not $needCopy) {
-                                        $dstBuild = (Get-Item $dstFile -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart
-                                        if ($dstBuild -ge 22000) { $needCopy = $true }
-                                    }
-                                    if ($needCopy) {
-                                        Copy-Item -Path $srcObj.FullName -Destination $dstFile -Force -ErrorAction SilentlyContinue
-                                        Write-Log "Restored native Win10 V3 driver file: $vf from DriverStore (was build $dstBuild)." -Type "SUCCESS" -NoConsole
-                                    }
-                                } catch {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        # --- LAYER 6: V3 Driver Framework Full 10-File Unidrv/GDL Restore + Old\ & *.BUD Purge ---
+        Restore-Win10UnidrvCore -SkipServiceControl -Silent:$Silent | Out-Null
 
         # --- LAYER 7: Point and Print Policy Alignment ---
         Fix-AdvancedPointAndPrint
@@ -835,7 +1264,8 @@ if (-not (Test-Path "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\Point
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -Name InForest -Value 0 -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -Name TrustedServers -Value 0 -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -Name Restricted -Value 0 -Type DWord -Force -EA SilentlyContinue
-Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -Name PackagePointAndPrintOnly -Value 0 -Type DWord -Force -EA SilentlyContinue
+$pkgOnlyVal = if ([System.Environment]::OSVersion.Version.Build -lt 22000) { 1 } else { 0 }
+Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -Name PackagePointAndPrintOnly -Value $pkgOnlyVal -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -Name RestrictDriverInstallationToAdministrators -Value 0 -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -Name NoWarningNoElevationOnInstall -Value 1 -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -Name NoWarningNoElevationOnUpdate -Value 1 -Type DWord -Force -EA SilentlyContinue
@@ -946,25 +1376,45 @@ if ($spState -and $spState.Status -ne 'Running') { Start-Service spooler -EA Sil
 # PrinterFixLogon.ps1 - Runs at user login (ONLOGON)
 # Resolves Cold-Boot Race Condition, prevents 0x06 split-brain, and protects network printing
 
-# 0. Self-healing check: Ensure native Win10 UniDrv DLLs are never corrupted by Win11
+# 0. Self-healing check: Ensure native Win10 UNIDRV/GDL files are never corrupted by Win11 24H2+
 $isWin10 = ([System.Environment]::OSVersion.Version.Build -lt 22000)
 if ($isWin10) {
-    $spoolV3Dir = Join-Path $env:WINDIR "System32\spool\drivers\x64\3"
-    $unidrvUi   = Join-Path $spoolV3Dir "UNIDRVUI.DLL"
-    if (Test-Path $unidrvUi) {
-        $dllVer = (Get-Item $unidrvUi -ErrorAction SilentlyContinue).VersionInfo.FileVersion
-        if ($dllVer -match "26100") {
-            $driverStore = Join-Path $env:WINDIR "System32\DriverStore\FileRepository"
-            $ntprint = Get-ChildItem -Path $driverStore -Directory -Filter "ntprint.inf_amd64_*" -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTime -Descending | Select-Object -First 1
-            if ($ntprint) {
-                Stop-Service spooler -Force -ErrorAction SilentlyContinue
-                foreach ($vf in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL")) {
-                    $src = Get-ChildItem -Path $ntprint.FullName -Filter $vf -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
-                    if ($src) { Copy-Item -Path $src.FullName -Destination (Join-Path $spoolV3Dir $vf) -Force -ErrorAction SilentlyContinue }
-                }
-                Start-Service spooler -ErrorAction SilentlyContinue
+    $spoolV3Dir = Join-Path $env:WINDIR "System32\spool\DRIVERS\x64\3"
+    $needsUnidrvHeal = $false
+    foreach ($chkDll in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL")) {
+        $chkPath = Join-Path $spoolV3Dir $chkDll
+        if (Test-Path $chkPath) {
+            $bPart = (Get-Item $chkPath -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart
+            if ($bPart -ge 22000) { $needsUnidrvHeal = $true; break }
+        }
+    }
+    if (-not $needsUnidrvHeal) {
+        foreach ($chkGdl in @("STDDTYPE.GDL", "STDSCHEM.GDL", "STDSCHMX.GDL")) {
+            if (-not (Test-Path (Join-Path $spoolV3Dir $chkGdl))) { $needsUnidrvHeal = $true; break }
+        }
+    }
+    if ($needsUnidrvHeal) {
+        $driverStore = Join-Path $env:WINDIR "System32\DriverStore\FileRepository"
+        $ntprintDirs = Get-ChildItem -Path $driverStore -Directory -Filter "ntprint.inf_amd64_*" -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName "Amd64" } |
+            Where-Object { Test-Path (Join-Path $_ "UNIDRV.DLL") }
+        $srcDir = $ntprintDirs | Sort-Object { (Get-Item (Join-Path $_ "UNIDRV.DLL")).LastWriteTime } -Descending | Select-Object -First 1
+        if ($srcDir) {
+            Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
+            Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
+                Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            if (-not (Test-Path $spoolV3Dir)) { New-Item -Path $spoolV3Dir -ItemType Directory -Force | Out-Null }
+            foreach ($vf in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL", "UNIDRV.HLP", "STDDTYPE.GDL", "STDNAMES.GPD", "STDSCHEM.GDL", "STDSCHMX.GDL", "PSCRIPT5.DLL", "PS5UI.DLL")) {
+                $srcPath = Join-Path $srcDir $vf
+                if (Test-Path $srcPath) { Copy-Item -Path $srcPath -Destination (Join-Path $spoolV3Dir $vf) -Force -ErrorAction SilentlyContinue }
             }
+            Remove-Item -Path (Join-Path $spoolV3Dir "Old") -Recurse -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -Path $spoolV3Dir -Filter "*.BUD" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            $pnpKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"
+            if (-not (Test-Path $pnpKey)) { New-Item -Path $pnpKey -Force | Out-Null }
+            Set-ItemProperty -Path $pnpKey -Name "PackagePointAndPrintOnly" -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+            Start-Service -Name Spooler -ErrorAction SilentlyContinue
         }
     }
 }
@@ -1914,8 +2364,15 @@ function Invoke-PortMappingDirect {
         }
 
         Write-Host ""
+        $autoBind = Read-Host $(if ($isEN) { "  [?] Automatically bind a signed local driver & create printer now? [Y/n] (Default: Y)" } else { "  [?] Tautkan driver lokal & buat printer otomatis sekarang juga? [Y/n] (Default: Y)" })
+        if ([string]::IsNullOrWhiteSpace($autoBind) -or $autoBind.Trim() -match '^(y|ya|yes)$') {
+            $boundOk = Invoke-SignedLocalPrinterBinding -PortName $cleanUNC
+            if ($boundOk) { return $true }
+        }
+
+        Write-Host ""
         Write-Host ("=" * 86) -ForegroundColor Cyan
-        Write-Host $(if ($isEN) { "  [!] NEXT STEP TO CONNECT YOUR PRINTER:" } else { "  [!] LANGKAH SELANJUTNYA UNTUK MENGHUBUNGKAN PRINTER:" }) -ForegroundColor Yellow
+        Write-Host $(if ($isEN) { "  [!] MANUAL FALLBACK STEPS TO CONNECT YOUR PRINTER:" } else { "  [!] LANGKAH MANUAL ALTERNATIF UNTUK MENGHUBUNGKAN PRINTER:" }) -ForegroundColor Yellow
         if ($isEN) {
             Write-Host "      1. Open 'Control Panel' -> 'Devices and Printers' (or run 'control printers')" -ForegroundColor White
             Write-Host "      2. Click 'Add a printer' -> 'The printer that I want isn't listed'" -ForegroundColor White
@@ -2324,8 +2781,11 @@ function Fix-AdvancedPointAndPrint {
         Set-SafeReg -Path $path -Name TrustedServers -Value 0 -Type DWord -Force
         # Restricted=0: Allows unrestricted Point and Print
         Set-SafeReg -Path $path -Name Restricted -Value 0 -Type DWord -Force
-        # PackagePointAndPrintOnly=0: Allows V3 / non-packaged drivers (e.g. Epson LX-310)
-        Set-SafeReg -Path $path -Name PackagePointAndPrintOnly -Value 0 -Type DWord -Force
+        # OS-Aware PackagePointAndPrintOnly:
+        #   Win10 (Build < 22000): 1 = Blocks Win11 24H2/25H2+ hosts from overwriting native Win10 UNIDRV DLLs (prevents 0x00000006 / splwow64 crash)
+        #   Win11+ (Build >= 22000): 0 = Permits V3 / non-packaged drivers on Win11 hosts & Win11-to-Win11 shares
+        $pkgOnlyVal = if ($script:buildNumber -lt 22000) { 1 } else { 0 }
+        Set-SafeReg -Path $path -Name PackagePointAndPrintOnly -Value $pkgOnlyVal -Type DWord -Force
 
         # Elevation bypass
         Set-SafeReg -Path $path -Name RestrictDriverInstallationToAdministrators -Value 0 -Type DWord -Force
@@ -3734,7 +4194,7 @@ function Detect-GPOIntervention {
             "InForest" = 0
             "TrustedServers" = 0
             "Restricted" = 0
-            "PackagePointAndPrintOnly" = 0
+            "PackagePointAndPrintOnly" = $(if ($script:buildNumber -lt 22000) { 1 } else { 0 })
             "NoWarningNoElevationOnInstall" = 1
             "NoWarningNoElevationOnUpdate" = 1
             "UpdatePromptSettings" = 2
@@ -4657,6 +5117,7 @@ function Show-Help {
         '88' = @("Restart Komputer", "Merestart komputer saat ini secara langsung.", "Sangat disarankan setelah melakukan perbaikan agar seluruh perubahan sistem aktif.")
         '89' = @("Keluar dari Aplikasi", "Menutup dan keluar dari alat perbaikan ini.", "Selesai menggunakan aplikasi.")
         '90' = @("Hapus Pemantau Spooler Terjadwal (Remove Spooler Watchdog)", "Menghapus tugas terjadwal SpoolerWatchdog dari Task Scheduler.", "Membersihkan pemantau spooler berkala jika tidak lagi dibutuhkan.")
+        '96' = @("Fix Permanen 0x00000006 & splwow64 (Win10 -> Win11 24H2+)", "Memulihkan 10 file inti UNIDRV/GDL asli Win10, menghapus cache Old/BUD & CSR server, mengunci PackagePointAndPrintOnly=1, memvalidasi driver lokal bertanda tangan, menautkan Local Port, dan memverifikasi langsung via Get-PrintConfiguration.", "Solusi 1-klik teruji lapangan saat PC Windows 10 gagal konek atau crash splwow64 ke printer sharing Host Windows 11 24H2/25H2.")
     }
 
     $helpDataEN = @{
@@ -4750,6 +5211,7 @@ function Show-Help {
         '88' = @("Restart Computer", "Reboots local computer immediately.", "Highly recommended after applying fixes so all system settings take full effect.")
         '89' = @("Exit Application", "Closes and exits this utility.", "Done using the application.")
         '90' = @("Remove Spooler Watchdog Scheduled Task", "Deletes SpoolerWatchdog scheduled task from Task Scheduler.", "Cleans up the 5-minute background watchdog when no longer desired.")
+        '96' = @("Permanent Fix 0x00000006 & splwow64 (Win10 -> Win11 24H2+)", "Restores 10 native Win10 UNIDRV/GDL/PSCRIPT5 files, purges Old/BUD & targeted CSR cache, locks PackagePointAndPrintOnly=1 on Win10, validates signed local driver InfPath, binds Local Port printer, and verifies live via Get-PrintConfiguration.", "Field-proven 1-click permanent fix when Windows 10 clients fail with 0x00000006 or splwow64 Entry Point Not Found connecting to Windows 11 24H2/25H2 print hosts.")
     }
 
     $isEN = ($script:lang -eq "EN")
@@ -5073,12 +5535,13 @@ function Show-Submenu2 {
             Write-Host "  [7] Error 0x00000040 - Network Name Is No Longer Available (KeepConn & Ports)" -ForegroundColor White
             Write-Host "  [8] Error 0x00000002 - Driver File Copy Policy Block (CopyFilesPolicy Ingestion)" -ForegroundColor White
             Write-Host "  [9] Error 0x0000007e - RPC Driver Bitness Mismatch (32-bit & 64-bit Systems)" -ForegroundColor White
+            Write-Host "  [10] Error 0x00000006 / splwow64 - Win10-to-Win11 UNIDRV Restore & Local-Port Fix" -ForegroundColor Green
             Write-Host ""
             Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
             Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
             Write-Host ""
             Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select error number [1-9], L, or B: " -NoNewline -ForegroundColor Yellow
+            Write-Host "Select error number [1-10], L, or B: " -NoNewline -ForegroundColor Yellow
         } else {
             Write-Host "  [1] Error 0x0000011b - Atasi Pemblokiran Otentikasi RPC (RpcAuthnLevelPrivacy)" -ForegroundColor White
             Write-Host "  [2] Error 0x00000709 / 0x00000006 - Gagal Sambung Printer & Invalid Handle (Point and Print / RPC)" -ForegroundColor White
@@ -5089,12 +5552,13 @@ function Show-Submenu2 {
             Write-Host "  [7] Error 0x00000040 - Nama Jaringan Tidak Tersedia Lagi (KeepConn & NetBIOS)" -ForegroundColor White
             Write-Host "  [8] Error 0x00000002 - Gagal Menyalin Berkas Driver dari Host (CopyFilesPolicy)" -ForegroundColor White
             Write-Host "  [9] Error 0x0000007e - Ketidakcocokan Arsitektur Driver 32-bit & 64-bit" -ForegroundColor White
+            Write-Host "  [10] Error 0x00000006 / splwow64 - Fix Permanen UNIDRV Win10 -> Win11 & Port Lokal" -ForegroundColor Green
             Write-Host ""
             Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
             Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
             Write-Host ""
             Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor error [1-9], L, atau B: " -NoNewline -ForegroundColor Yellow
+            Write-Host "Pilih nomor error [1-10], L, atau B: " -NoNewline -ForegroundColor Yellow
         }
         $sub = Read-Host
         if ($null -eq $sub) { return }
@@ -5103,15 +5567,17 @@ function Show-Submenu2 {
         if ($sub -match '^(l|lang|language)$') { Toggle-AppLanguage; continue }
         if ($sub -match '^(b|0|back|kembali)$') { return }
         switch ($sub) {
-            '1' { Fix-RpcAuthn0x0000011b; Pause-User }
-            '2' { Fix-Deep0x00000709; Pause-User }
-            '3' { Fix-Discovery0x00000bc4; Pause-User }
-            '4' { Fix-NetworkServices; Pause-User }
-            '5' { Fix-CSR; Pause-User }
-            '6' { Reset-SpoolerPerm; Pause-User }
-            '7' { Fix-Network0x00000040; Pause-User }
-            '8' { Fix-DriverCopy0x00000002; Pause-User }
-            '9' { Fix-RpcBitness0x0000007e; Pause-User }
+            '1'  { Fix-RpcAuthn0x0000011b; Pause-User }
+            '2'  { Fix-Deep0x00000709; Pause-User }
+            '3'  { Fix-Discovery0x00000bc4; Pause-User }
+            '4'  { Fix-NetworkServices; Pause-User }
+            '5'  { Fix-CSR; Pause-User }
+            '6'  { Reset-SpoolerPerm; Pause-User }
+            '7'  { Fix-Network0x00000040; Pause-User }
+            '8'  { Fix-DriverCopy0x00000002; Pause-User }
+            '9'  { Fix-RpcBitness0x0000007e; Pause-User }
+            '10' { Repair-Win10ToWin11Printer0x006; Pause-User }
+            '96' { Repair-Win10ToWin11Printer0x006; Pause-User }
             default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
@@ -5455,12 +5921,13 @@ function Show-Submenu7 {
             Write-Host "  [3] Convert WSD Printer Port to Stable Standard TCP/IP Socket" -ForegroundColor White
             Write-Host "  [4] Add Standard TCP/IP Printer Port Manually" -ForegroundColor White
             Write-Host "  [5] Scan & Discover Shared Printers on Network (Live Network Discovery)" -ForegroundColor White
+            Write-Host "  [6] 1-Click Fix 0x00000006 & Bind Local-Port Printer (Win10 -> Win11 24H2/25H2)" -ForegroundColor Cyan
             Write-Host ""
             Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
             Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
             Write-Host ""
             Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-5], L, or B: " -NoNewline -ForegroundColor Yellow
+            Write-Host "Select option [1-6], L, or B: " -NoNewline -ForegroundColor Yellow
         } else {
             Write-Host "  [1] Petakan Port Lokal ke Jalur Share UNC (Pindai Otomatis / Manual Bypass 0x00000709)" -ForegroundColor Green
             Write-Host '      (Pindai otomatis & pilih dari daftar atau hubungkan ke \\NAMA-SERVER\PRINTER)' -ForegroundColor Gray
@@ -5468,12 +5935,13 @@ function Show-Submenu7 {
             Write-Host "  [3] Ubah Port Printer dari WSD Menjadi Standar TCP/IP Stabil" -ForegroundColor White
             Write-Host "  [4] Tambah Port Printer Standar TCP/IP Secara Manual" -ForegroundColor White
             Write-Host "  [5] Pindai & Temukan Printer yang Dibagikan di Jaringan (Live Discovery)" -ForegroundColor White
+            Write-Host "  [6] Fix 1-Klik 0x00000006 & Tautkan Printer Port Lokal (Win10 -> Win11 24H2/25H2)" -ForegroundColor Cyan
             Write-Host ""
             Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
             Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
             Write-Host ""
             Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-5], L, atau B: " -NoNewline -ForegroundColor Yellow
+            Write-Host "Pilih nomor [1-6], L, atau B: " -NoNewline -ForegroundColor Yellow
         }
         $sub = Read-Host
         if ($null -eq $sub) { return }
@@ -5482,11 +5950,13 @@ function Show-Submenu7 {
         if ($sub -match '^(l|lang|language)$') { Toggle-AppLanguage; continue }
         if ($sub -match '^(b|0|back|kembali)$') { return }
         switch ($sub) {
-            '1' { Map-LocalPortUNC; Pause-User }
-            '2' { Remove-LocalPortUNC; Pause-User }
-            '3' { Convert-WSDtoTCPIP; Pause-User }
-            '4' { Manage-TCPPort; Pause-User }
-            '5' { Scan-RemotePrinter; Pause-User }
+            '1'  { Map-LocalPortUNC; Pause-User }
+            '2'  { Remove-LocalPortUNC; Pause-User }
+            '3'  { Convert-WSDtoTCPIP; Pause-User }
+            '4'  { Manage-TCPPort; Pause-User }
+            '5'  { Scan-RemotePrinter; Pause-User }
+            '6'  { Repair-Win10ToWin11Printer0x006; Pause-User }
+            '96' { Repair-Win10ToWin11Printer0x006; Pause-User }
             default {
                 if ($isEN) {
                     Write-Host "  [-] Invalid choice." -ForegroundColor Red
@@ -5669,7 +6139,7 @@ function Show-MainMenu {
         Write-Host "  [0] Exit Application" -ForegroundColor DarkGray
         Write-Host ""
         Write-Host ("-" * 86) -ForegroundColor Cyan
-        Write-Host "  [Shortcut Tips]: Enter menu (1-9), press [L] to switch language, module codes (1-95)," -ForegroundColor Gray
+        Write-Host "  [Shortcut Tips]: Enter menu (1-9), press [L] to switch language, module codes (1-96)," -ForegroundColor Gray
         Write-Host "                   or direct mode: plan, analyze, audit, verify, debug, or classic codes." -ForegroundColor Gray
         Write-Host ("-" * 86) -ForegroundColor Cyan
         Write-Host "Select option: " -NoNewline -ForegroundColor Yellow
@@ -5692,7 +6162,7 @@ function Show-MainMenu {
         Write-Host "  [0] Keluar dari Aplikasi" -ForegroundColor DarkGray
         Write-Host ""
         Write-Host ("-" * 86) -ForegroundColor Cyan
-        Write-Host "  [Tips Pintasan]: Ketik nomor menu (1-9), [L] ganti bahasa, kode modul (1-95)," -ForegroundColor Gray
+        Write-Host "  [Tips Pintasan]: Ketik nomor menu (1-9), [L] ganti bahasa, kode modul (1-96)," -ForegroundColor Gray
         Write-Host "                   atau ketik langsung mode: plan, analyze, audit, verify, debug." -ForegroundColor Gray
         Write-Host ("-" * 86) -ForegroundColor Cyan
         Write-Host "Pilih nomor menu: " -NoNewline -ForegroundColor Yellow
@@ -5807,7 +6277,8 @@ function Invoke-Module {
         '93' { Invoke-AuditMode; Pause-User }
         '94' { Invoke-PlanMode; Pause-User }
         '95' { $script:IsDebugMode = $true; AllFix-Core; Pause-User }
-        default { Write-Host $(if ($isEN) { "  [-] Module [$Code] not found. Enter valid code (1-95)." } else { "  [-] Modul [$Code] tidak ditemukan. Masukkan kode modul yang valid (1-95)." }) -ForegroundColor Red }
+        '96' { Repair-Win10ToWin11Printer0x006 }
+        default { Write-Host $(if ($isEN) { "  [-] Module [$Code] not found. Enter valid code (1-96)." } else { "  [-] Modul [$Code] tidak ditemukan. Masukkan kode modul yang valid (1-96)." }) -ForegroundColor Red }
     }
 }
 
@@ -5851,7 +6322,7 @@ function Invoke-VerifyMode {
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="InForest"; E=0; L="P&P InForest (Workgroup Allowed)" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="TrustedServers"; E=0; L="P&P TrustedServers Disabled" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="Restricted"; E=0; L="P&P Restricted Disabled" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="PackagePointAndPrintOnly"; E=0; L="P&P V3 Drivers Permitted" },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="PackagePointAndPrintOnly"; E=$(if ($script:buildNumber -lt 22000) { 1 } else { 0 }); L=$(if ($script:buildNumber -lt 22000) { "P&P Win10 UNIDRV Overwrite Lock" } else { "P&P V3 Drivers Permitted" }) },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="RestrictDriverInstallationToAdministrators"; E=0; L="Point & Print Admin Bypass" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnInstall"; E=1; L="P&P Elevation Install" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnUpdate"; E=1; L="P&P Elevation Update" },
@@ -5953,19 +6424,37 @@ function Invoke-VerifyMode {
         $fail++
     }
 
-    # V3 UNIDRVUI.DLL Driver Check (Win10 vs Win11 Regression)
+    # V3 UNIDRV / GDL Framework Integrity Check (Win10 vs Win11 24H2+ Regression)
     $isWin10 = ($script:buildNumber -lt 22000)
-    $v3DllPath = Join-Path $env:WINDIR "System32\spool\drivers\x64\3\UNIDRVUI.DLL"
-    if ($isWin10 -and (Test-Path $v3DllPath)) {
-        $dllBuild = 0
-        try { $dllBuild = (Get-Item $v3DllPath -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart } catch {}
-        if ($dllBuild -ge 22000) {
-            $lineStr = ("  [FAIL]    {0,-40} = Win11 Build {1} on Win10 (0x06 risk)" -f "V3 Framework DLL Compatibility", $dllBuild)
+    $v3DirPath = Join-Path $env:WINDIR "System32\spool\drivers\x64\3"
+    if ($isWin10 -and (Test-Path $v3DirPath)) {
+        $poisonedDlls = @()
+        $maxDllBuild = 0
+        foreach ($dllName in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL")) {
+            $dllFile = Join-Path $v3DirPath $dllName
+            if (Test-Path $dllFile) {
+                $b = 0
+                try { $b = (Get-Item $dllFile -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart } catch {}
+                if ($b -gt $maxDllBuild) { $maxDllBuild = $b }
+                if ($b -ge 22000) { $poisonedDlls += "$dllName(Build $b)" }
+            }
+        }
+        $missingGdls = @()
+        foreach ($gdlName in @("STDDTYPE.GDL", "STDSCHEM.GDL", "STDSCHMX.GDL")) {
+            if (-not (Test-Path (Join-Path $v3DirPath $gdlName))) { $missingGdls += $gdlName }
+        }
+        if ($poisonedDlls.Count -gt 0) {
+            $lineStr = ("  [FAIL]    {0,-40} = Win11 DLL(s) on Win10: {1}" -f "V3 Framework DLL Compatibility", ($poisonedDlls -join ", "))
+            Write-Host $lineStr -ForegroundColor Red
+            $details += $lineStr
+            $fail++
+        } elseif ($missingGdls.Count -gt 0) {
+            $lineStr = ("  [FAIL]    {0,-40} = Missing GDL schema(s): {1}" -f "V3 Framework DLL Compatibility", ($missingGdls -join ", "))
             Write-Host $lineStr -ForegroundColor Red
             $details += $lineStr
             $fail++
         } else {
-            $lineStr = ("  [OK]      {0,-40} = Build {1} (Native Win10)" -f "V3 Framework DLL Compatibility", $dllBuild)
+            $lineStr = ("  [OK]      {0,-40} = Build {1} + GDL Schemas Intact (Native Win10)" -f "V3 Framework DLL Compatibility", $maxDllBuild)
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
@@ -6069,12 +6558,23 @@ function Invoke-AuditMode {
             $lines += "No local printers detected."
         }
         $lines += ""
+        $lines += "--- Installed Printer Drivers (InfPath Signature Audit) ---"
+        $allDrvs = Get-PrinterDriver -ErrorAction SilentlyContinue | Sort-Object Name
+        if ($allDrvs) {
+            foreach ($d in $allDrvs) {
+                $infState = if ([string]::IsNullOrWhiteSpace($d.InfPath)) { "MISSING/UNSIGNED (0x06 risk - run Module 96)" } else { $d.InfPath }
+                $lines += "Driver: $($d.Name) | Env: $($d.PrinterEnvironment) | MajorVer: $($d.MajorVersion) | InfPath: $infState"
+            }
+        } else {
+            $lines += "No printer drivers enumerated."
+        }
+        $lines += ""
         $lines += "--- V3 Driver Framework Files in Spool ---"
         $v3Dir = Join-Path $env:WINDIR "System32\spool\drivers\x64\3"
         if (Test-Path $v3Dir) {
-            $files = Get-ChildItem -Path $v3Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^(dll|exe)$' }
+            $files = Get-ChildItem -Path $v3Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(dll|exe|gdl|gpd|bud|hlp)$' }
             foreach ($f in $files) {
-                $ver = (Get-ItemProperty $f.FullName -ErrorAction SilentlyContinue).VersionInfo.FileVersion
+                $ver = (Get-Item $f.FullName -ErrorAction SilentlyContinue).VersionInfo.FileVersion
                 $lines += "$($f.Name) [Size: $($f.Length) bytes, Version: $ver]"
             }
         }
@@ -6135,7 +6635,11 @@ function Invoke-AnalyzeMode {
         $pkgOnly = (Get-ItemProperty $papKey -Name PackagePointAndPrintOnly -ErrorAction SilentlyContinue).PackagePointAndPrintOnly
         if ($inForest -eq 1) { $papDrift += "InForest=1 (restricts Point & Print to AD Forest; BLOCKS Workgroups with 0x00000006/0x57)" }
         if ($trusted -eq 1)  { $papDrift += "TrustedServers=1 (wildcard *.* causes win32spl.dll parse exception 0x00000006)" }
-        if ($pkgOnly -eq 1)  { $papDrift += "PackagePointAndPrintOnly=1 (blocks Type 3 V3 print drivers like Epson LX-310)" }
+        if ($script:buildNumber -lt 22000) {
+            if ($pkgOnly -ne 1) { $papDrift += "PackagePointAndPrintOnly!=1 on Win10 (Win11 24H2/25H2 hosts can re-overwrite native Win10 UNIDRV.DLL -> 0x00000006 / splwow64 crash)" }
+        } else {
+            if ($pkgOnly -eq 1) { $papDrift += "PackagePointAndPrintOnly=1 (blocks non-package Type 3 V3 print drivers on Win11)" }
+        }
     } catch {}
     if ($papDrift.Count -gt 0) {
         Write-Host "  [!] Point & Print Policies: RESTRICTIVE LOCK DETECTED" -ForegroundColor Yellow
@@ -6168,13 +6672,28 @@ function Invoke-AnalyzeMode {
             $handleDrift += "$brokenHandleCount corrupted/split-brain network printer handle(s) (causes ERROR_INVALID_HANDLE 0x00000006)"
         }
         $isWin10 = ($script:buildNumber -lt 22000)
-        $v3Dll = Join-Path $env:WINDIR "System32\spool\drivers\x64\3\UNIDRVUI.DLL"
-        if ($isWin10 -and (Test-Path $v3Dll)) {
-            $dllBuild = 0
-            try { $dllBuild = (Get-Item $v3Dll -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart } catch {}
-            if ($dllBuild -ge 22000) {
-                $handleDrift += "Win11 UNIDRVUI.DLL (Build $dllBuild) detected on Win10 (calls non-existent RtlLogUnexpectedCodepath -> 0x06 / splwow64 crash)"
+        $v3DirAnalyze = Join-Path $env:WINDIR "System32\spool\drivers\x64\3"
+        if ($isWin10 -and (Test-Path $v3DirAnalyze)) {
+            foreach ($dllName in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL")) {
+                $v3Dll = Join-Path $v3DirAnalyze $dllName
+                if (Test-Path $v3Dll) {
+                    $dllBuild = 0
+                    try { $dllBuild = (Get-Item $v3Dll -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart } catch {}
+                    if ($dllBuild -ge 22000) {
+                        $handleDrift += "Win11 $dllName (Build $dllBuild) detected on Win10 (calls non-existent RtlLogUnexpectedCodepath -> 0x06 / splwow64 crash; run Module 96)"
+                    }
+                }
             }
+            foreach ($gdlName in @("STDDTYPE.GDL", "STDSCHEM.GDL", "STDSCHMX.GDL")) {
+                if (-not (Test-Path (Join-Path $v3DirAnalyze $gdlName))) {
+                    $handleDrift += "Missing native Win10 GDL schema $gdlName in spool\DRIVERS\x64\3 (run Module 96)"
+                }
+            }
+        }
+        $badInfDrvs = @(Get-PrinterDriver -ErrorAction SilentlyContinue | Where-Object { [string]::IsNullOrWhiteSpace($_.InfPath) -and $_.Name -notmatch 'Microsoft|Remote Desktop|OneNote|Fax' })
+        if ($badInfDrvs.Count -gt 0) {
+            $badNames = ($badInfDrvs | Select-Object -ExpandProperty Name) -join ", "
+            $handleDrift += "Unpackaged/empty-InfPath local driver(s) detected: $badNames (re-register cleanly via Module 96)"
         }
     } catch {}
     if ($handleDrift.Count -gt 0) {
@@ -6251,7 +6770,7 @@ function Invoke-PlanMode {
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="InForest"; V=0; T="DWord" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="TrustedServers"; V=0; T="DWord" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="Restricted"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="PackagePointAndPrintOnly"; V=0; T="DWord" },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="PackagePointAndPrintOnly"; V=$(if ($script:buildNumber -lt 22000) { 1 } else { 0 }); T="DWord" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="RestrictDriverInstallationToAdministrators"; V=0; T="DWord" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnInstall"; V=1; T="DWord" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnUpdate"; V=1; T="DWord" },
@@ -6324,11 +6843,17 @@ if ($script:IsPlanMode) {
 }
 
 # If -Debug is passed from CLI without interactive menu, run AllFix with full debug readbacks
-if ($script:IsDebugMode -and (-not $ExtremePath) -and (-not $Diagnose)) {
+if ($script:IsDebugMode -and (-not $ExtremePath) -and (-not $Diagnose) -and (-not $Fix0x006)) {
     AllFix-Core
     exit 0
 }
 
+if ($Fix0x006) {
+    Repair-Win10ToWin11Printer0x006 -ServerIP $ServerIP -ShareName $ShareName -PrinterName $PrinterName -DriverName $DriverName
+    Write-Host ""
+    if (-not $script:NoPause) { Pause-User }
+    exit 0
+}
 if ($AllFix) {
     AllFix-Core
     exit 0
@@ -6400,6 +6925,12 @@ if ($script:skipInteractiveLoop -ne $true) {
         if ($choice -match '^(debug|verbose|95)$') {
             $script:IsDebugMode = $true
             AllFix-Core
+            Write-Host ""
+            Pause-User
+            continue
+        }
+        if ($choice -match '^(fix0x006|0x006|96)$') {
+            Repair-Win10ToWin11Printer0x006
             Write-Host ""
             Pause-User
             continue
