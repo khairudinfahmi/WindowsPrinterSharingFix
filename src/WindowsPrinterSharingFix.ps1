@@ -1286,7 +1286,7 @@ function Open-Firewall {
 }
 
 function Backup-Registry {
-    param([ref]$LsaExported)
+    param([ref]$LsaExported, [switch]$LsaOnly)
     if ($LsaExported) { $LsaExported.Value = $false }
     $isEN = ($script:lang -eq "EN")
     Write-Log "Executing Printer Registry Backup..." -Type "INFO"
@@ -1304,8 +1304,9 @@ function Backup-Registry {
             @{ Path = "HKLM\SYSTEM\CurrentControlSet\Control\Lsa"; File = "Lsa.reg"; OrigFile = "Lsa.orig.reg"; Label = "LSA"; RegPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" }
         )
 
+        if ($LsaOnly) { $backupHives = @($backupHives | Where-Object { $_.Label -eq 'LSA' }) }
         $missingMarkerFile = Join-Path $script:backupDir "InitialMissingHives.txt"
-        $isFirstBackup = (-not (Test-Path (Join-Path $script:backupDir "Print.orig.reg"))) -and (-not (Test-Path $missingMarkerFile))
+        $isFirstBackup = (-not $LsaOnly) -and (-not (Test-Path (Join-Path $script:backupDir "Print.orig.reg"))) -and (-not (Test-Path $missingMarkerFile))
         $missingList = @()
 
         $backupCount = 0
@@ -1328,7 +1329,9 @@ function Backup-Registry {
                                 [IO.File]::Delete($pending)
                             }
                         }
-                        if (-not (Test-Path -LiteralPath $origFile -PathType Leaf) -or (Get-Item -LiteralPath $origFile).Length -eq 0) { throw "Invalid backup: $origFile" }
+                        if (-not (Test-Path -LiteralPath $origFile -PathType Leaf) -or (Get-Item -LiteralPath $origFile).Length -eq 0) {
+                            throw $(if ($isEN) { "Invalid backup: $origFile" } else { "Cadangan tidak valid: $origFile" })
+                        }
                     } catch {
                         Write-Log $(if ($isEN) { "Could not preserve $($hive.Label) backup: $_" } else { "Gagal menyimpan cadangan $($hive.Label): $_" }) -Type "WARNING"
                         continue
@@ -1577,20 +1580,17 @@ function Rollback-Registry {
         @{ File = "Lsa.reg"; OrigFile = "Lsa.orig.reg"; Label = "LSA"; RegPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" }
     )
 
-    $hasAnyBackup = $false
-    foreach ($entry in $restoreFiles) {
-        if ((Test-Path (Join-Path $script:backupDir $entry.OrigFile)) -or (Test-Path (Join-Path $script:backupDir $entry.File))) {
-            $hasAnyBackup = $true
-            break
-        }
-    }
+    $available = @($restoreFiles | Where-Object {
+        (Test-Path (Join-Path $script:backupDir $_.OrigFile) -PathType Leaf) -or (Test-Path (Join-Path $script:backupDir $_.File) -PathType Leaf)
+    })
 
-    if ($hasAnyBackup) {
-        # Remove scheduled tasks first so they do not re-apply settings on next boot
-        Remove-SpoolerWatchdog
-
-        # Clean up policy keys that did not exist before the first backup
+    if ($available.Count) {
         $missingMarkerFile = Join-Path $script:backupDir "InitialMissingHives.txt"
+        $lsaOnly = $available.Count -eq 1 -and $available[0].Label -eq 'LSA' -and -not (Test-Path $missingMarkerFile)
+        if ($lsaOnly) { $restoreFiles = $available }
+        else { Remove-SpoolerWatchdog }
+
+        # Clean up policy keys that did not exist before the first full backup
         $initiallyMissing = @()
         if (Test-Path $missingMarkerFile) {
             $initiallyMissing = @(Get-Content -Path $missingMarkerFile -ErrorAction SilentlyContinue | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
@@ -1632,8 +1632,10 @@ function Rollback-Registry {
                 Write-Log "Registry rollback completed ($restoreCount files restored)." -Type "SUCCESS" -NoConsole
                 Write-Host $(if ($isEN) { "  [+] Registry rollback completed ($restoreCount file(s) restored from $script:backupDir)." } else { "  [+] Pemulihan registri selesai ($restoreCount file dipulihkan dari $script:backupDir)." }) -ForegroundColor Green
             }
-            Write-Host $(if ($isEN) { "  [*] Restarting Print Spooler service to apply restored settings immediately..." } else { "  [*] Memulai ulang layanan Print Spooler agar pengaturan yang dipulihkan segera aktif..." }) -ForegroundColor Cyan
-            Reset-Spooler
+            if (-not $lsaOnly) {
+                Write-Host $(if ($isEN) { "  [*] Restarting Print Spooler service to apply restored settings immediately..." } else { "  [*] Memulai ulang layanan Print Spooler agar pengaturan yang dipulihkan segera aktif..." }) -ForegroundColor Cyan
+                Reset-Spooler
+            }
         } else {
             Write-Log "Registry rollback failed: 0 files restored." -Type "ERROR"
             Write-Host $(if ($isEN) { "  [-] Registry rollback failed: No registry keys could be restored. Ensure you are running as Administrator." } else { "  [-] Pemulihan registri gagal: Tidak ada kunci yang berhasil dipulihkan. Pastikan Anda menjalankan sebagai Administrator." }) -ForegroundColor Red
@@ -3990,15 +3992,51 @@ function Get-LocalSharingModel {
     if ($value -is [int] -and $value -eq 1) {
         $mode = 'GuestOnly'
         $status = if ($isEN) { 'Guest-only (ForceGuest=1): local network logons use Guest.' } else { 'Khusus tamu (ForceGuest=1): login jaringan akun lokal menjadi Tamu.' }
-        $action = if ($isEN) { 'For named local accounts, run repair (1 -> 3) on the printer host.' } else { 'Untuk akun lokal masing-masing, jalankan menu 1 -> 3 di host printer.' }
+        $action = if ($isEN) { 'For named local accounts, select 3 -> 11 -> 1 (Classic) on the sharing host, then run Analyze again.' } else { 'Untuk akun lokal masing-masing, pilih 3 -> 11 -> 1 (Klasik) di host berbagi, lalu jalankan Analyze lagi.' }
     } elseif ($value -is [int] -and $value -eq 0) {
         $mode = 'Classic'
         $status = if ($isEN) { 'Classic (ForceGuest=0): local users authenticate as themselves.' } else { 'Klasik (ForceGuest=0): pengguna lokal masuk dengan akun masing-masing.' }
     } else {
         $mode = 'Unknown'
-        $status = if ($isEN) { 'Local sharing model: unknown (ForceGuest unavailable or invalid).' } else { 'Mode berbagi tidak diketahui (ForceGuest tak tersedia atau tidak valid).' }
+        $status = if ($isEN) { 'Local sharing model: unknown (ForceGuest unavailable or invalid).' } else { 'Mode berbagi tidak diketahui (ForceGuest tidak tersedia atau tidak valid).' }
+        $action = if ($isEN) { 'On the sharing host, check the sharing model for local accounts under Local Security Policy > Local Policies > Security Options.' } else { 'Di host berbagi, periksa mode berbagi akun lokal melalui Kebijakan Keamanan Lokal > Kebijakan Lokal > Opsi Keamanan.' }
     }
     return [PSCustomObject]@{ Mode = $mode; Status = $status; Action = $action }
+}
+
+function Set-LocalSharingMode([int]$Value) {
+    $isEN = $script:lang -eq 'EN'
+    $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+    try {
+        Set-SafeReg -Path $lsa -Name ForceGuest -Value $Value -Type DWord -ErrorAction Stop
+        $written = Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop
+        if ($written -isnot [int] -or $written -ne $Value) { throw "ForceGuest != DWORD $Value" }
+        Write-Log $(if ($isEN) { "Sharing mode updated (ForceGuest=$Value)." } else { "Mode berbagi diperbarui (ForceGuest=$Value)." }) -Type "SUCCESS"
+    } catch {
+        Write-Log $(if ($isEN) { "Could not change sharing mode: $_" } else { "Gagal mengubah mode berbagi: $_" }) -Type "ERROR"
+    }
+}
+
+function Select-LocalSharingMode {
+    $isEN = $script:lang -eq 'EN'
+    $model = Get-LocalSharingModel
+    Write-Host "  $($model.Status)" -ForegroundColor Cyan
+    if ($model.Mode -eq 'Unknown') {
+        Write-Host "  $($model.Action)" -ForegroundColor Yellow
+        return
+    }
+    Write-Host $(if ($isEN) { '  [1] Classic: local users access shares as themselves.' } else { '  [1] Klasik: pengguna lokal mengakses sumber daya bersama dengan akun masing-masing.' })
+    Write-Host $(if ($isEN) { '  [2] Guest only: local network logons use Guest.' } else { '  [2] Khusus tamu: login jaringan akun lokal menggunakan akun Tamu.' })
+    $choice = Read-Host $(if ($isEN) { '  Select 1 or 2; Enter to cancel' } else { '  Pilih 1 atau 2; tekan Enter untuk batal' })
+    if ($choice -notin '1','2') { return }
+    if (($choice -eq '1' -and $model.Mode -eq 'Classic') -or ($choice -eq '2' -and $model.Mode -eq 'GuestOnly')) {
+        Write-Host $(if ($isEN) { '  Already selected.' } else { '  Mode sudah aktif.' })
+        return
+    }
+    $lsaExported = $false
+    Backup-Registry -LsaOnly -LsaExported ([ref]$lsaExported)
+    if ($lsaExported) { Set-LocalSharingMode ([int]$choice - 1) }
+    else { Write-Log $(if ($isEN) { 'LSA backup failed; change skipped.' } else { 'Pencadangan LSA gagal; perubahan dilewati.' }) -Type "WARNING" }
 }
 
 function Fix-HostServerRole {
@@ -4020,15 +4058,7 @@ function Fix-HostServerRole {
         Write-Log $model.Status -Type "WARNING"
         $answer = Read-Host $(if ($isEN) { "  Use Classic sharing so local users sign in as themselves? [Y/n]" } else { "  Gunakan mode Klasik agar pengguna lokal memakai akun masing-masing? [Y/t]" })
         if ($null -ne $answer -and $answer.Trim() -match '^(y|yes|ya)?$') {
-            $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-            try {
-                Set-SafeReg -Path $lsa -Name ForceGuest -Value 0 -Type DWord -ErrorAction Stop
-                $written = Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop
-                if ($written -isnot [int] -or $written -ne 0) { throw 'ForceGuest != DWORD 0' }
-                Write-Log $(if ($isEN) { 'Classic sharing enabled (ForceGuest=0).' } else { 'Mode berbagi Klasik diaktifkan (ForceGuest=0).' }) -Type "SUCCESS"
-            } catch {
-                Write-Log $(if ($isEN) { "Could not enable Classic sharing: $_" } else { "Gagal mengaktifkan mode berbagi Klasik: $_" }) -Type "ERROR"
-            }
+            Set-LocalSharingMode 0
         }
     }
 
@@ -5200,12 +5230,13 @@ function Show-Submenu3 {
             Write-Host "  [8] Total Network & DNS Cache Refresh (Flush DNS, NetBIOS & SMB Session Purge)" -ForegroundColor White
             Write-Host "  [9] Disable IPv6 Protocol Stack (Use if office LAN is pure IPv4)" -ForegroundColor White
             Write-Host "  [10] Install IPP / Mopria Sharing Foundation & Legacy LPR/LPD Protocols" -ForegroundColor White
+            Write-Host "  [11] Switch local sharing mode (Classic / Guest only)" -ForegroundColor White
             Write-Host ""
             Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
             Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
             Write-Host ""
             Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-10], L, or B: " -NoNewline -ForegroundColor Yellow
+            Write-Host "Select option [1-11], L, or B: " -NoNewline -ForegroundColor Yellow
         } else {
             Write-Host "  [1] Ubah Profil Jaringan ke Private (Wajib agar Sharing Printer Aktif)" -ForegroundColor White
             Write-Host "  [2] Buka Akses Berbagi Tanpa Password (Guest Access & Anonymous Sharing)" -ForegroundColor Green
@@ -5218,12 +5249,13 @@ function Show-Submenu3 {
             Write-Host "  [8] Segarkan Cache Jaringan & DNS (Flush DNS, NetBIOS & Bersihkan Sesi SMB)" -ForegroundColor White
             Write-Host "  [9] Matikan Protokol IPv6 (Gunakan jika LAN Kantor Murni IPv4)" -ForegroundColor White
             Write-Host "  [10] Pasang Fondasi Berbagi IPP / Mopria & Protokol Legacy LPR/LPD" -ForegroundColor White
+            Write-Host "  [11] Ubah mode berbagi lokal (Klasik / Khusus tamu)" -ForegroundColor White
             Write-Host ""
             Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
             Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
             Write-Host ""
             Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-10], L, atau B: " -NoNewline -ForegroundColor Yellow
+            Write-Host "Pilih nomor [1-11], L, atau B: " -NoNewline -ForegroundColor Yellow
         }
         $sub = Read-Host
         if ($null -eq $sub) { return }
@@ -5271,6 +5303,7 @@ function Show-Submenu3 {
                 Manage-LPR
                 Pause-User
             }
+            '11' { Select-LocalSharingMode; Pause-User }
             default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
@@ -6292,9 +6325,7 @@ function Invoke-AnalyzeMode {
         if ($model.Mode -ne 'GuestOnly') { Write-Host "  [->] Host Requirement: Ensure Menu [1] -> [3] (Host Server Role) is executed on the printer HOST PC." -ForegroundColor Yellow }
         Write-Host "  [->] Verification: Reboot after repairs, then run $execCmd -Verify to confirm persistence." -ForegroundColor Cyan
     }
-    if ($model.Mode -eq 'GuestOnly') { Write-Host "  [->] $($model.Action)" -ForegroundColor Yellow }
-    if ($model.Mode -eq 'Unknown') { Write-Host $(if ($script:lang -eq 'EN') { "  [->] Check the local sharing policy on the printer host." } else { "  [->] Periksa kebijakan berbagi lokal di host printer." }) -ForegroundColor Yellow }
-    $result | Add-Member -NotePropertyName GuestOnlySharing -NotePropertyValue ($model.Mode -eq 'GuestOnly')
+    if ($model.Action) { Write-Host "  [->] $($model.Action)" -ForegroundColor Yellow }
     return $result
 }
 
@@ -6394,7 +6425,7 @@ if ($script:IsAnalyzeMode) {
     $result = Invoke-AnalyzeMode
     Write-Host ""
     if (-not $script:NoPause) { Pause-User }
-    $exitCode = if ($result -and ($result.GuestOnlySharing -or $result.FAIL + $result.MISSING -gt 0)) { 1 } else { 0 }
+    $exitCode = if ($result -and ($result.FAIL + $result.MISSING -gt 0)) { 1 } else { 0 }
     exit $exitCode
 }
 if ($script:IsPlanMode) {
