@@ -3959,6 +3959,12 @@ function Remove-LocalPortUNC {
 }
 
 
+function Get-GuestOnlySharingWarning {
+    if ((Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name ForceGuest -ErrorAction SilentlyContinue) -eq 1) {
+        return 'Guest-only sharing (ForceGuest=1) maps local network logons to Guest. For named local accounts, use Host/Print Server repair (1 -> 3).'
+    }
+}
+
 function Fix-HostServerRole {
     Clear-Screen
     $isEN = ($script:lang -eq "EN")
@@ -3967,6 +3973,18 @@ function Fix-HostServerRole {
     Write-Host "                    $title" -ForegroundColor Yellow
     Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
     Write-Log "Running Host/Print Server Optimization (LANG=$script:lang)" -Type "INFO" -NoConsole
+    if ($warning = Get-GuestOnlySharingWarning) {
+        Write-Log $warning -Type "WARNING"
+        $answer = Read-Host "  Switch to Classic sharing so local users authenticate as themselves? [Y/n]"
+        if ($null -ne $answer -and $answer.Trim() -match '^(y(es)?)?$') {
+            $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+            try {
+                Set-SafeReg -Path $lsa -Name ForceGuest -Value 0 -Type DWord -ErrorAction Stop
+                if ((Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop) -ne 0) { throw 'ForceGuest is still enabled.' }
+                Write-Log 'Classic sharing enabled (ForceGuest=0).' -Type "SUCCESS"
+            } catch { Write-Log "Could not enable Classic sharing: $_" -Type "ERROR" }
+        }
+    }
 
     Write-Host $(if ($isEN) { "  [*] [1/10] Securing Registry Backup..." } else { "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
     Backup-Registry
@@ -4203,6 +4221,7 @@ function AllFix-Core {
     Write-Host "                    $title" -ForegroundColor Yellow
     Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
     Write-Log "RUN ALLFIX (SILENT=$script:silentNuke, LANG=$script:lang)" -Type "INFO" -NoConsole
+    if ($warning = Get-GuestOnlySharingWarning) { Write-Log $warning -Type "WARNING" }
 
     Write-Host $(if ($isEN) { "  [*] [1/50] Detecting Operating System..." } else { "  [*] [1/50] Mendeteksi Sistem Operasi..." }) -ForegroundColor Cyan
     Write-Host "      $script:productName Build $script:buildNumber" -ForegroundColor Gray
@@ -6186,6 +6205,7 @@ function Invoke-AnalyzeMode {
 
     # 4. SMB & Network Security Subsystem
     $smbDrift = @()
+    if ($warning = Get-GuestOnlySharingWarning) { $smbDrift += $warning }
     try {
         $clientSign = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -ErrorAction SilentlyContinue).RequireSecuritySignature
         $guestAuth = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name AllowInsecureGuestAuth -ErrorAction SilentlyContinue).AllowInsecureGuestAuth
