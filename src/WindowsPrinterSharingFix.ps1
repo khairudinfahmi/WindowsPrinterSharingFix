@@ -3960,7 +3960,10 @@ function Remove-LocalPortUNC {
 
 
 function Get-GuestOnlySharingWarning {
-    if ((Get-ItemPropertyValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name ForceGuest -ErrorAction SilentlyContinue) -eq 1) {
+    if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name ForceGuest -ErrorAction SilentlyContinue).ForceGuest -eq 1) {
+        if ($script:lang -ne 'EN') {
+            return 'Mode khusus tamu (ForceGuest=1) memetakan login jaringan akun lokal ke akun Tamu. Untuk menggunakan akun lokal masing-masing, jalankan perbaikan Host/Print Server (1 -> 3).'
+        }
         return 'Guest-only sharing (ForceGuest=1) maps local network logons to Guest. For named local accounts, use Host/Print Server repair (1 -> 3).'
     }
 }
@@ -3973,21 +3976,23 @@ function Fix-HostServerRole {
     Write-Host "                    $title" -ForegroundColor Yellow
     Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
     Write-Log "Running Host/Print Server Optimization (LANG=$script:lang)" -Type "INFO" -NoConsole
-    if ($warning = Get-GuestOnlySharingWarning) {
-        Write-Log $warning -Type "WARNING"
-        $answer = Read-Host "  Switch to Classic sharing so local users authenticate as themselves? [Y/n]"
-        if ($null -ne $answer -and $answer.Trim() -match '^(y(es)?)?$') {
-            $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-            try {
-                Set-SafeReg -Path $lsa -Name ForceGuest -Value 0 -Type DWord -ErrorAction Stop
-                if ((Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop) -ne 0) { throw 'ForceGuest is still enabled.' }
-                Write-Log 'Classic sharing enabled (ForceGuest=0).' -Type "SUCCESS"
-            } catch { Write-Log "Could not enable Classic sharing: $_" -Type "ERROR" }
-        }
-    }
 
     Write-Host $(if ($isEN) { "  [*] [1/10] Securing Registry Backup..." } else { "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
     Backup-Registry
+    if ($warning = Get-GuestOnlySharingWarning) {
+        Write-Log $warning -Type "WARNING"
+        $answer = Read-Host $(if ($isEN) { "  Switch to Classic sharing so local users authenticate as themselves? [Y/n]" } else { "  Beralih ke mode Klasik agar pengguna lokal masuk dengan akun masing-masing? [Y/t]" })
+        if ($null -ne $answer -and $answer.Trim() -match '^(y|yes|ya)?$') {
+            $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+            try {
+                Set-SafeReg -Path $lsa -Name ForceGuest -Value 0 -Type DWord -ErrorAction Stop
+                if ((Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop) -ne 0) { throw 'ForceGuest != 0' }
+                Write-Log $(if ($isEN) { 'Classic sharing enabled (ForceGuest=0).' } else { 'Mode berbagi Klasik diaktifkan (ForceGuest=0).' }) -Type "SUCCESS"
+            } catch {
+                Write-Log $(if ($isEN) { "Could not enable Classic sharing: $_" } else { "Gagal mengaktifkan mode berbagi Klasik: $_" }) -Type "ERROR"
+            }
+        }
+    }
 
     Write-Host $(if ($isEN) { "  [*] [2/10] Neutralizing RPC Auth Privacy 0x11b & Activating Remote RPC Endpoint..." } else { "  [*] [2/10] Membuka RPC Auth 0x11b & Mengizinkan Remote RPC Endpoint..." }) -ForegroundColor Cyan
     Fix-RpcAuthn0x0000011b
@@ -6128,6 +6133,7 @@ function Invoke-AnalyzeMode {
     Write-Host "        ANALYZE MODE - In-Depth Forensic Drift Analysis (READ-ONLY)" -ForegroundColor Yellow
     Write-Host "  ======================================================================" -ForegroundColor Cyan
     Write-Host "  Evaluating system drift across 5 core printer sharing subsystems...`n" -ForegroundColor Gray
+    Write-Host "  --- VERIFY BASELINE ---" -ForegroundColor Cyan
     $result = Invoke-VerifyMode -SuppressHeader
 
     Write-Host "`n  --- FORENSIC SUBSYSTEM FINDINGS ---" -ForegroundColor Cyan
@@ -6224,7 +6230,8 @@ function Invoke-AnalyzeMode {
     Write-Host "`n  --- TARGETED ACTION PLAN ---" -ForegroundColor Cyan
     $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
     if ($result.FAIL + $result.MISSING -eq 0) {
-        Write-Host "  [+] All fix values and protocols are correctly applied. System is fully operational." -ForegroundColor Green
+        if ($warning) { Write-Host "  [->] $warning" -ForegroundColor Yellow }
+        else { Write-Host "  [+] All fix values and protocols are correctly applied. System is fully operational." -ForegroundColor Green }
     } else {
         Write-Host "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve all $($result.FAIL + $result.MISSING) drift items." -ForegroundColor Yellow
         if ($handleDrift.Count -gt 0) {
@@ -6234,6 +6241,7 @@ function Invoke-AnalyzeMode {
         Write-Host "  [->] Host Requirement: Ensure Menu [1] -> [3] (Host Server Role) is executed on the printer HOST PC." -ForegroundColor Yellow
         Write-Host "  [->] Verification: Reboot after repairs, then run $execCmd -Verify to confirm persistence." -ForegroundColor Cyan
     }
+    $result | Add-Member -NotePropertyName GuestOnlySharing -NotePropertyValue ([bool]$warning)
     return $result
 }
 
@@ -6333,7 +6341,7 @@ if ($script:IsAnalyzeMode) {
     $result = Invoke-AnalyzeMode
     Write-Host ""
     if (-not $script:NoPause) { Pause-User }
-    $exitCode = if ($result -and ($result.FAIL + $result.MISSING -gt 0)) { 1 } else { 0 }
+    $exitCode = if ($result -and ($result.GuestOnlySharing -or $result.FAIL + $result.MISSING -gt 0)) { 1 } else { 0 }
     exit $exitCode
 }
 if ($script:IsPlanMode) {
