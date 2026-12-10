@@ -1315,14 +1315,26 @@ function Backup-Registry {
             $outFile = Join-Path $script:backupDir $hive.File
             $origFile = Join-Path $script:backupDir $hive.OrigFile
             if (Test-Path $hive.RegPath) {
-                $LASTEXITCODE = 0
                 & reg.exe export "$($hive.Path)" "$outFile" /y > $null 2>&1
-                if ($LASTEXITCODE -eq 0) {
-                    if ($LsaExported -and $hive.Label -eq "LSA") { $LsaExported.Value = $true }
-                    $backupCount++
-                    if (-not (Test-Path $origFile)) {
-                        Copy-Item -Path $outFile -Destination $origFile -Force -ErrorAction SilentlyContinue
+                if ($global:LASTEXITCODE -eq 0) {
+                    try {
+                        if (-not (Test-Path $origFile)) {
+                            # Publish the first snapshot only after the entire copy succeeds.
+                            $pending = "$origFile.$([guid]::NewGuid()).tmp"
+                            try {
+                                [IO.File]::Copy($outFile, $pending)
+                                [IO.File]::Move($pending, $origFile)
+                            } finally {
+                                [IO.File]::Delete($pending)
+                            }
+                        }
+                        if (-not (Test-Path -LiteralPath $origFile -PathType Leaf) -or (Get-Item -LiteralPath $origFile).Length -eq 0) { throw "Invalid backup: $origFile" }
+                    } catch {
+                        Write-Log $(if ($isEN) { "Could not preserve $($hive.Label) backup: $_" } else { "Gagal menyimpan cadangan $($hive.Label): $_" }) -Type "WARNING"
+                        continue
                     }
+                    $backupCount++
+                    if ($LsaExported -and $hive.Label -eq "LSA") { $LsaExported.Value = $true }
                 } else {
                     Write-Log "Warning: Failed to backup $($hive.Label) registry." -Type "WARNING"
                 }
@@ -1338,6 +1350,10 @@ function Backup-Registry {
             $missingList | Set-Content -Path $missingMarkerFile -Encoding UTF8 -Force -ErrorAction SilentlyContinue
         }
 
+        if ($backupCount -lt $backupTotal) {
+            Write-Log $(if ($isEN) { "Registry backup incomplete ($backupCount/$backupTotal hives)." } else { "Cadangan registri tidak lengkap ($backupCount/$backupTotal node)." }) -Type "WARNING"
+            return
+        }
         Write-Log "Backup completed ($backupCount/$backupTotal hives)." -Type "SUCCESS" -NoConsole
         $statusMsg = if ($isEN) {
             "  [+] Critical registry nodes backed up to $script:backupDir ($backupCount/$backupTotal hives)."
@@ -1581,6 +1597,7 @@ function Rollback-Registry {
         }
 
         $restoreCount = 0
+        $failedImports = 0
         foreach ($entry in $restoreFiles) {
             $origPath = Join-Path $script:backupDir $entry.OrigFile
             $stdPath  = Join-Path $script:backupDir $entry.File
@@ -1590,12 +1607,12 @@ function Rollback-Registry {
                 if ($entry.RegPath -like "HKLM:\SOFTWARE\Policies\*" -and (Test-Path $entry.RegPath)) {
                     Remove-Item -Path $entry.RegPath -Recurse -Force -ErrorAction SilentlyContinue
                 }
-                $LASTEXITCODE = 0
                 & reg.exe import "$filePath" > $null 2>&1
-                if ($LASTEXITCODE -eq 0) {
+                if ($global:LASTEXITCODE -eq 0) {
                     $restoreCount++
                 } else {
                     Write-Log "Warning: Failed to restore $($entry.Label)." -Type "WARNING"
+                    $failedImports++
                     Write-Host $(if ($isEN) { "  [!] Failed to restore $($entry.Label) (permission or registry access error)." } else { "  [!] Gagal memulihkan $($entry.Label) (masalah izin atau akses registri)." }) -ForegroundColor Yellow
                 }
             } elseif ($initiallyMissing -contains $entry.RegPath -or $entry.RegPath -like "HKLM:\SOFTWARE\Policies\*") {
@@ -1609,8 +1626,12 @@ function Rollback-Registry {
         }
 
         if ($restoreCount -gt 0) {
-            Write-Log "Registry rollback completed ($restoreCount files restored)." -Type "SUCCESS" -NoConsole
-            Write-Host $(if ($isEN) { "  [+] Registry rollback completed ($restoreCount file(s) restored from $script:backupDir)." } else { "  [+] Pemulihan registri selesai ($restoreCount file dipulihkan dari $script:backupDir)." }) -ForegroundColor Green
+            if ($failedImports) {
+                Write-Log $(if ($isEN) { "Rollback incomplete: $restoreCount restored, $failedImports failed." } else { "Pemulihan tidak lengkap: $restoreCount berhasil, $failedImports gagal." }) -Type "WARNING"
+            } else {
+                Write-Log "Registry rollback completed ($restoreCount files restored)." -Type "SUCCESS" -NoConsole
+                Write-Host $(if ($isEN) { "  [+] Registry rollback completed ($restoreCount file(s) restored from $script:backupDir)." } else { "  [+] Pemulihan registri selesai ($restoreCount file dipulihkan dari $script:backupDir)." }) -ForegroundColor Green
+            }
             Write-Host $(if ($isEN) { "  [*] Restarting Print Spooler service to apply restored settings immediately..." } else { "  [*] Memulai ulang layanan Print Spooler agar pengaturan yang dipulihkan segera aktif..." }) -ForegroundColor Cyan
             Reset-Spooler
         } else {
@@ -4002,7 +4023,8 @@ function Fix-HostServerRole {
             $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
             try {
                 Set-SafeReg -Path $lsa -Name ForceGuest -Value 0 -Type DWord -ErrorAction Stop
-                if ((Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop) -ne 0) { throw 'ForceGuest != 0' }
+                $written = Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop
+                if ($written -isnot [int] -or $written -ne 0) { throw 'ForceGuest != DWORD 0' }
                 Write-Log $(if ($isEN) { 'Classic sharing enabled (ForceGuest=0).' } else { 'Mode berbagi Klasik diaktifkan (ForceGuest=0).' }) -Type "SUCCESS"
             } catch {
                 Write-Log $(if ($isEN) { "Could not enable Classic sharing: $_" } else { "Gagal mengaktifkan mode berbagi Klasik: $_" }) -Type "ERROR"
@@ -5911,7 +5933,7 @@ function Invoke-VerifyMode {
     )
 
     if ($IncludeSharingModel) {
-        $checks += @{ P='HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; N='ForceGuest'; E=0; L=$(if ($script:lang -eq 'EN') { 'Guest-only sharing (ForceGuest)' } else { 'Berbagi khusus tamu (ForceGuest)' }) }
+        $checks += @{ P='HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; N='ForceGuest'; E=0; L=$(if ($script:lang -eq 'EN') { 'Local sharing model (ForceGuest)' } else { 'Mode berbagi lokal (ForceGuest)' }) }
     }
     foreach ($c in $checks) {
         $actual = $null
@@ -6159,7 +6181,7 @@ function Invoke-AnalyzeMode {
     Write-Host "        ANALYZE MODE - In-Depth Forensic Drift Analysis (READ-ONLY)" -ForegroundColor Yellow
     Write-Host "  ======================================================================" -ForegroundColor Cyan
     Write-Host "  Evaluating system drift across 5 core printer sharing subsystems...`n" -ForegroundColor Gray
-    Write-Host "  --- VERIFY BASELINE ---" -ForegroundColor Cyan
+    Write-Host $(if ($script:lang -eq 'EN') { "  --- VERIFY BASELINE ---" } else { "  --- HASIL VERIFIKASI DASAR ---" }) -ForegroundColor Cyan
     $result = Invoke-VerifyMode -SuppressHeader -IncludeSharingModel
 
     Write-Host "`n  --- FORENSIC SUBSYSTEM FINDINGS ---" -ForegroundColor Cyan
@@ -6238,7 +6260,7 @@ function Invoke-AnalyzeMode {
     # 4. SMB & Network Security Subsystem
     $smbDrift = @()
     $model = Get-LocalSharingModel -value $result.ForceGuest
-    if ($model.Mode -eq 'GuestOnly') { $smbDrift += $model.Status }
+    if ($model.Mode -ne 'Classic') { $smbDrift += $model.Status }
     try {
         $clientSign = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -ErrorAction SilentlyContinue).RequireSecuritySignature
         $guestAuth = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name AllowInsecureGuestAuth -ErrorAction SilentlyContinue).AllowInsecureGuestAuth
@@ -6260,11 +6282,9 @@ function Invoke-AnalyzeMode {
     if ($otherDrift -eq 0) {
         if ($model.Mode -eq 'Classic') {
             Write-Host $(if ($script:lang -eq 'EN') { "  [+] All baseline checks passed." } else { "  [+] Semua pemeriksaan dasar berhasil." }) -ForegroundColor Green
-        } elseif ($model.Mode -eq 'Unknown') {
-            Write-Host $(if ($script:lang -eq 'EN') { "  [->] Check the local sharing policy on the printer host." } else { "  [->] Periksa kebijakan berbagi lokal di host printer." }) -ForegroundColor Yellow
         }
     } else {
-        Write-Host "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve $otherDrift baseline items." -ForegroundColor Yellow
+        Write-Host $(if ($script:lang -eq 'EN') { "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve $otherDrift baseline items." } else { "  [->] Jalankan AllFix ($execCmd -AllFix atau menu [1] -> [1]) untuk memperbaiki $otherDrift konfigurasi dasar." }) -ForegroundColor Yellow
         if ($handleDrift.Count -gt 0) {
             Write-Host "  [->] 0x00000006 Fix: Run Menu [1] -> [4] (Client Workstation Role) to restore clean V3 DLLs & purge stale DEVMODEs." -ForegroundColor Yellow
         }
@@ -6273,6 +6293,7 @@ function Invoke-AnalyzeMode {
         Write-Host "  [->] Verification: Reboot after repairs, then run $execCmd -Verify to confirm persistence." -ForegroundColor Cyan
     }
     if ($model.Mode -eq 'GuestOnly') { Write-Host "  [->] $($model.Action)" -ForegroundColor Yellow }
+    if ($model.Mode -eq 'Unknown') { Write-Host $(if ($script:lang -eq 'EN') { "  [->] Check the local sharing policy on the printer host." } else { "  [->] Periksa kebijakan berbagi lokal di host printer." }) -ForegroundColor Yellow }
     $result | Add-Member -NotePropertyName GuestOnlySharing -NotePropertyValue ($model.Mode -eq 'GuestOnly')
     return $result
 }
