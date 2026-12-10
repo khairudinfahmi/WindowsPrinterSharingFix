@@ -5,44 +5,75 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.5] - 2026-12-10
+
+### Added
+
+- **Win10-to-Win11 `0x00000006` & `splwow64` Fix (`Module 96` / `-Fix0x006`)**:
+  - Added `Repair-Win10ToWin11Printer0x006` (Submenu 2 `[10]`, Submenu 7 `[6]`, code `96`, CLI `-Fix0x006` with `-ServerIP`, `-ShareName`, `-PrinterName`, `-DriverName`).
+  - Added `Restore-Win10UnidrvCore` to locate `ntprint.inf_amd64_*\Amd64\UNIDRV.DLL` (sorted by `UNIDRV.DLL` timestamp), restore all 10 native Windows 10 files (`UNIDRV.DLL`, `UNIDRVUI.DLL`, `UNIRES.DLL`, `UNIDRV.HLP`, `STDDTYPE.GDL`, `STDNAMES.GPD`, `STDSCHEM.GDL`, `STDSCHMX.GDL`, `PSCRIPT5.DLL`, `PS5UI.DLL`), and delete `spool\DRIVERS\x64\3\Old\` plus stale `*.BUD` cache files.
+  - Added `Invoke-SignedLocalPrinterBinding` to check for missing/empty `InfPath` drivers, re-register signed drivers via `Add-PrinterDriver`, bind the printer to a Local Port (`Add-Printer` / `Set-Printer`), and verify live via `Get-PrintConfiguration` and `Microsoft-Windows-PrintService/Admin` Level 2 events.
+
+### Fixed
+
+- **OS-Aware `PackagePointAndPrintOnly`**:
+  - Sets `PackagePointAndPrintOnly = 1` on Windows 10 (`Build < 22000`) to stop Windows 11 24H2+ hosts from overwriting Win10 `UNIDRV*.DLL` files over non-package Point and Print, while keeping `0` on Windows 11+ (`Build >= 22000`). Synced across `Fix-AdvancedPointAndPrint`, `PrinterFixReapply.ps1`, `Detect-GPOIntervention`, `-Verify`, `-Analyze`, and `-Plan`.
+- **Logon UNIDRV Check (`PrinterFixLogon.ps1`)**:
+  - Expanded detection from `26100` string match to `FileBuildPart >= 22000` on `UNIDRV.DLL`, `UNIDRVUI.DLL`, and `UNIRES.DLL` plus missing `.GDL` files, and stops `splwow64`, `PrintIsolationHost`, and `E_SM*` before copying files.
+- **1-Click Local Port Printer Binding (`Invoke-PortMappingDirect`)**:
+  - Added an interactive `[Y/n]` prompt after creating a Local Port to bind a signed local driver and create the printer automatically.
+- **Audit & Verify Checks**:
+  - Fixed V3 file extension filter in `Invoke-AuditMode` (`^\.(dll|exe|gdl|gpd|bud|hlp)$`), added local driver `InfPath` listing in `-Audit` and `-Analyze`, and checked all 3 `UNI*.DLL` binaries plus `.GDL` files in `-Verify` on Windows 10.
+
+## [2.4.4] - 2026-11-03
+
+### Fixed
+
+- **CSR Registry Key Path**:
+  - Fixed CSR cleanup and checks to target the real Windows key `HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider` (singular), setting `RemovePrintersAtLogoff = 0` and deleting any leftover plural `...Print Providers` key.
+- **Epson & Dot-Matrix Language Monitor Fix**:
+  - Clears `Monitor = ""` and sets `LastServicedBuild = 30000` under `HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Drivers\Version-3\<DriverName>` for Epson and dot-matrix/POS drivers so `EPSON SIDM BS64MonitorB` does not hang remote RPC jobs.
+- **Process Cleanup**:
+  - Added `E_SM*` (Epson Status Monitor) to process kill lists in `Reset-Spooler`, `Repair-Deep0x00000006AndV3Driver`, and `PrinterFixLogon.ps1`.
+- **Offline HTML Script Download**:
+  - Embedded `src/WindowsPrinterSharingFix.ps1` as Base64 inside `docs/documentation.html` so downloading the script works locally over `file://` without `ERR_FILE_NOT_FOUND`.
+
 ## [2.4.3] - 2026-10-29
 
 ### Fixed
 
-- **10-Layer Error 0x00000006 (`ERROR_INVALID_HANDLE`) & V3 Driver Framework Repair**:
-  - Resolved regression where Windows 10 clients connecting to Windows 11 hosts fail with 0x00000006 or `splwow64.exe` entry point errors due to updated Windows 11 Type 3 (v3) core driver DLLs (`UNIDRVUI.DLL`, `UNIDRV.DLL`, `UNIRES.DLL`, `PS5UI.DLL`, `PSCRIPT5.DLL`) importing `ntdll!RtlLogUnexpectedCodepath` which does not exist in Windows 10. Added automated detection and clean restoration of native Windows 10 V3 DLLs from DriverStore (`ntprint.inf_*`).
-  - Added process isolation termination for handle-holding processes (`splwow64`, `PrintIsolationHost`, `printfilterpipelinesvc`) before applying registry or file modifications.
-  - Implemented multi-hive purge of stale split-brain handles across HKLM Client Side Rendering, LanMan Print Services, PackageInstallation, HKCU Printers Connections, and stale `DevModes2` / `DevModePerUser` binary structs (resolving remote handle crashes on dot-matrix/receipt hardware like Epson LX-310).
-- **Inverted Point & Print Policy Architecture**:
-  - Aligned Point & Print policies for workgroup environments: inverted `InForest = 0` (unblocking non-domain peer-to-peer sharing), `TrustedServers = 0` (eliminating wildcard `*.*` parse failures in `win32spl.dll`), `Restricted = 0`, and `PackagePointAndPrintOnly = 0` (permitting legacy and V3 drivers).
-  - Removed invalid wildcard strings `ServerList` and `ListofServers` that cause `win32spl.dll` parsing exceptions.
-- **Universal Print Processor & Dot-Matrix Optimization**:
-  - Enforced standard `winprint` processor and `RAW` datatype for shared dot-matrix, POS, and receipt printers on the host, preventing remote RPC bi-directional query failures.
-- **Dual User and SYSTEM Credential Injection**:
-  - Upgraded `Add-Credential` (Module 23) to inject credentials into both the interactive user Windows Vault and `NT AUTHORITY\SYSTEM` vault, ensuring background Spooler services authenticate seamlessly when printing via Local Port UNC.
-- **Diagnostic Modes & Engine Hardening**:
-  - Enhanced `Invoke-VerifyMode` (`-Verify`) with deep checks for Point & Print policies, `winprint`, split-brain handles, and V3 driver compatibility.
-  - Upgraded `Invoke-PlanMode` (`-Plan`) to execute live dry-run simulations comparing current state against target state (`[PLAN-CHANGE]` vs `[PLAN-OK]`) with zero mutations.
-  - Enforced WOW64 64-bit redirection protection (`Sysnative`) and CLI `-Debug` direct AllFix execution.
+- **Error 0x00000006 (`ERROR_INVALID_HANDLE`) & V3 Driver Repair**:
+  - Fixed issue where Windows 10 clients connecting to Windows 11 hosts fail with `0x00000006` or `splwow64.exe` entry point errors due to updated Windows 11 Type 3 DLLs (`UNIDRVUI.DLL`, `UNIDRV.DLL`, `UNIRES.DLL`, `PS5UI.DLL`, `PSCRIPT5.DLL`) importing `ntdll!RtlLogUnexpectedCodepath`. Added automatic restoration of native Windows 10 V3 DLLs from DriverStore (`ntprint.inf_*`).
+  - Added process termination for `splwow64`, `PrintIsolationHost`, and `printfilterpipelinesvc` before registry or file changes.
+  - Added purge of stale handles across HKLM Client Side Rendering, LanMan Print Services, PackageInstallation, HKCU Printers Connections, and corrupted `DevModes2` / `DevModePerUser` entries.
+- **Workgroup Point & Print Policies**:
+  - Set `InForest = 0`, `TrustedServers = 0`, `Restricted = 0`, and `PackagePointAndPrintOnly = 0` for Workgroup compatibility, and removed invalid wildcard `ServerList` / `ListofServers` entries that break `win32spl.dll`.
+- **Dot-Matrix & Shared Printer Processor (`winprint` / `RAW`)**:
+  - Sets host shared and dot-matrix printers to `winprint` and `RAW` to avoid remote RPC query failures.
+- **Dual User & SYSTEM Credential Saving**:
+  - Updated `Add-Credential` (Module 60) to save credentials in both the user Vault and `NT AUTHORITY\SYSTEM` Vault so Local Port UNC printing authenticates without prompts.
+- **Diagnostic Modes & 64-bit Safety**:
+  - Expanded `-Verify` and `-Plan` with Point & Print, `winprint`, split-brain handle, and V3 DLL checks.
+  - Added WOW64 64-bit relaunch (`Sysnative`) and CLI `-Debug` readback checks.
 
 ## [2.4.2] - 2026-10-27
 
 ### Fixed
 
 - **Persistent Printer Connections**:
-  - Resolved regression in boot (`PrinterFixPostUpdate`) and logon (`PrinterFixLogonReconnect`) scheduled tasks that inadvertently purged `HKCU:\Printers\Connections\*` and user default `Device` registry values on every system reboot and user login.
+  - Fixed regression in `PrinterFixPostUpdate` and `PrinterFixLogonReconnect` scheduled tasks that cleared `HKCU:\Printers\Connections\*` and user default `Device` entries on boot/logon.
 - **Orphaned Driver Sweeper**:
-  - Hardened `Sweep-OrphanedDrivers` (Module 43) to cross-reference active printer drivers (`Get-Printer` / `Get-PrinterDriver`), protecting installed hardware drivers from accidental deletion and implementing language-neutral ClassGuid `{4d36e979-e325-11ce-bfc1-08002be10318}` driver discovery.
+  - Updated `Sweep-OrphanedDrivers` (Module 43) to cross-check active printers via `Get-Printer` / `Get-PrinterDriver` and ClassGuid `{4d36e979-e325-11ce-bfc1-08002be10318}` so installed drivers are not removed.
 - **User Hive Lock Prevention**:
-  - Hardened `reg.exe load` and `reg.exe unload` operations across `Set-PostPatchTuesdayTask` and `Inject-CrossUserCredentials` with mounted hive detection and garbage collection (`[GC]::Collect(); [GC]::WaitForPendingFinalizers()`), eliminating temporary profile creation risks.
+  - Improved `reg.exe load` and `reg.exe unload` in `Set-PostPatchTuesdayTask` and `Inject-CrossUserCredentials` with mounted-hive checks and `[GC]::Collect(); [GC]::WaitForPendingFinalizers()` to avoid temporary profile locks.
 - **CLI Language Override**:
-  - Fixed parameter precedence where `-Language EN` / `-Language ID` from CLI was overwritten by hardcoded default assignments.
-- **Direct Set-SafeReg Architecture & Analyzer Compliance**:
-  - Refactored all 118 registry modifications across fix routines to invoke `Set-SafeReg` directly, eliminating cmdlet proxy overrides (`PSAvoidOverwritingBuiltInCmdlets`), ensuring full PSScriptAnalyzer compliance, and enabling verified readback comparison under `-Debug`, simulated execution under `-Plan`, and read-only protections under `-ReadOnlyMode`.
+  - Fixed parameter precedence so `-Language EN` / `-Language ID` is not overwritten by saved registry preferences.
+- **Direct `Set-SafeReg` Refactoring**:
+  - Updated all 118 registry writes to call `Set-SafeReg` directly (zero PSScriptAnalyzer warnings/errors), keeping `-Debug` readback, `-Plan` dry-run, and read-only safety intact.
 - **Audit Mode Detailed Snapshot**:
-  - Upgraded `Invoke-AuditMode` (`-Audit`) to record complete path-level registry item snapshots (`Details`) into audit report logs instead of summary-only metrics.
+  - Updated `Invoke-AuditMode` (`-Audit`) to write full path-level registry checks into `Audit_*.txt`.
 - **Clean Rollback & Backup Retention**:
-  - Hardened `Backup-Registry` to preserve original configuration snapshots (`*.orig.reg`), track initially missing policy hives, purge script-generated policies on rollback, and stop scheduled tasks before rolling back.
+  - Updated `Backup-Registry` to keep original `*.orig.reg` snapshots and track initially missing policy keys; `Rollback-Registry` stops tasks and removes script-added keys cleanly.
 - **Submenu Polish**:
   - Removed double-reset invocations in Submenu 4 (Option 1 & 4), removed redundant interactive prompts in Submenu 5 (Option 5 & 8), enforced `LegacyDefaultPrinterMode = 1` in `Manage-DefaultPrinter`, and included `NetworkProfileWatchdog` in `Remove-SpoolerWatchdog`.
 
@@ -120,7 +151,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Interactive Numbered Table & Clipboard Injection**: Discovered printers are rendered in a clean numbered table with real-time `[ONLINE]` status indicators. Selecting a printer number automatically copies the complete UNC path (`\\HOST\PRINTER`) to the Windows Clipboard (`Copy-ToClipboard` via `Set-Clipboard` / `clip.exe`) ready for instant pasting (`Ctrl+V`).
   - **1-Click Local Port Mapping (0x00000709 Bypass)**: Users can directly map the selected printer to a local port in 1-click without any manual typing.
   - **LAN Active Host Detection**: Added fast neighborhood discovery (`Get-LANActiveHosts`) querying the IPv4 ARP cache in < 50ms to help users find printer servers even without memorizing IP addresses.
-- **Role-Based Optimization Playbooks (Submenu 1)**: Added dedicated one-click repair flows:
+- **Role-Based Presets (Submenu 1)**: Added dedicated one-click repair flows:
   - **Host / Print Server PC** (Option [3]): Enforces spooler remote RPC endpoint, sets network profile to Private, enables guest sharing, opens firewall & WSD ports, disables server SMB signing enforcement, sanitizes share names, and deploys Spooler Watchdog.
   - **Client PC** (Option [4]): Enforces RPC Named Pipes, applies Point & Print driver elevation bypass, disables client SMB signing requirement, repairs HKCU registry permissions, activates device discovery (mDNS/WSD), and flushes DNS cache.
 - **Bilingual Interface Engine (English & Indonesian)**: Dynamic language switching via `[L]` key on any menu or submenu, with preferences persistently saved to `HKCU:\Software\WindowsPrinterSharingFix\Language`.
@@ -131,7 +162,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Registry Rollback & Safety Hardening**:
+- **Registry Rollback & Safety Improvements**:
   - Differentiated between genuine restoration and zero-file restoration failure in `Rollback-Registry` to eliminate false-positive success notifications.
   - Automatically restarts the Print Spooler service upon successful registry rollback to reload restored policies immediately.
   - Integrated automated pre-change registry backup into `Extreme-25H2`.
@@ -156,7 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Submenu 7 Loop & Control Flow Architecture**:
   - Converted Submenu 7 from `do { ... } while` to standard `while ($true)` loop structure with explicit `return` transitions, eliminating Language Server recursion artifacts on large script files.
   - Expanded `switch` default handler block with explicit bilingual fallback messages and pause guards for unrecognized inputs.
-- **Static Analysis & Code Quality Hardening**:
+- **Static Analysis & Code Quality**:
   - Configured repository-level `PSScriptAnalyzerSettings.psd1` rules, achieving 0 AST parser errors and 0 linter violations across all 4,654 lines of code.
   - Cleaned non-ASCII characters to guarantee universal UTF-8 console output.
   - Trimmed all trailing whitespace across the entire codebase.
@@ -196,8 +227,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Renamed Menu 83 to explicitly indicate compatibility with `26H2+` platforms.
 - Universal localization permissions: modified Option 6 and Option 7 to resolve security descriptors using the generic World SID (`S-1-1-0`) instead of the English-bound string `"Everyone"`.
 - Added target IP and username validation check inside `Add-Credential` (Option 60).
-- Refactored Option 69 to "Windows Update & Blocker Management" sub-menu, offering a quality/feature update pause for 35 days (using InvariantCulture date strings to avoid localized character substitution issues), specific KB uninstallation via DISM, and a permanent update blocker targeting core services (wuauserv, UsoSvc, bits, and a WaaSMedicSvc self-healing bypass) along with a restore option.
-- Hardened the auto-reapply scheduled task in `Set-PostPatchTuesdayTask` (Option 5) to directly force `RpcOverNamedPipes` and `RpcOverTcp` under the printer control parameters registry on boot.
+- Refactored Option 69 to "Windows Update & Blocker Management" sub-menu, offering a quality/feature update pause for 35 days (using InvariantCulture date strings to avoid localized character substitution issues), specific KB uninstallation via DISM, and an update blocker targeting core services (wuauserv, UsoSvc, bits, and WaaSMedicSvc) along with a restore option.
+- Updated the auto-reapply scheduled task in `Set-PostPatchTuesdayTask` (Option 5) to directly force `RpcOverNamedPipes` and `RpcOverTcp` under the printer control parameters registry on boot.
 
 ### Fixed
 
@@ -205,7 +236,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix-CrossSignedDriverPolicy: Changed SilentlyContinue to Stop with post-write verification for registry operations.
 - Fix-AdvancedPointAndPrint: Filled empty catch blocks with proper error logging.
 - Inject-CrossUserCredentials: Fixed race condition with registry unload retry loop.
-- Manage-WindowsUpdate: Hardened DISM package name parsing with regex and null guard.
+- Manage-WindowsUpdate: Improved DISM package name parsing with regex and null guard.
 - Sweep-OrphanedDrivers: Rewrote pnputil output parsing for Win10/Win11 compatibility.
 - Fix-Deep0x00000709: Device key write now verified post-set to confirm success.
 - Convert-WSDtoTCPIP: Now migrates all WSD printers instead of only the first match.
@@ -306,7 +337,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Spooler Resilience**: Added explicit `Set-Service spooler -StartupType Automatic` during the Spooler Hard Reset (Option [31]) to ensure the service persists after a reboot.
 - **SMB Mutual Auth**: Added `RequireMutualAuthentication = 0` to `Fix-SMBSigning` (Option [16]) to ensure smooth NTLM fallback for workgroup environments.
-- **Network Discovery Hardening**: Integrated `nlasvc` (Network List Service) and `Dnscache` into `Fix-NetworkServices` (Option [04]) to ensure reliable profile detection.
+- **Network Discovery Improvements**: Integrated `nlasvc` (Network List Service) and `Dnscache` into `Fix-NetworkServices` (Option [04]) to ensure reliable profile detection.
 - **Directory ACL**: Expanded `Reset-SpoolerPerm` (Option [06]) to grant "Everyone" FullControl on the spooler directory, resolving persistent permission-based sharing blocks.
 - **UI & Feature Expansion**: Updated the toolkit to **88 options**. Reindexed "Reboot" and "Exit" to options [87] and [88] respectively.
 
