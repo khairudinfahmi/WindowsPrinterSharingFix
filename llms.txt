@@ -43,6 +43,7 @@ System admins and RMM tools can run fixes or checks directly from the command li
 - `0x00000002` (Driver File Copy Block): Sets `CopyFilesPolicy = 1` and `UseSharedSpooler = 1`.
 - `0x0000007e` (Missing Module / Bitness Mismatch): Copies missing `mscms.dll` into `x64\3` and `W32X86\3`.
 - `Windows 11 24H2 SMB Signing Block`: Sets `RequireSecuritySignature = 0` and `AllowInsecureGuestAuth = 1`.
+- `Guest-Only Sharing Block (ForceGuest = 1)`: Detects `HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\ForceGuest = 1` in `-Analyze` and switches between Classic (`0`) and Guest-only (`1`) with atomic LSA backup and rollback via Submenu 3 -> `[11]` or interactive Host Repair (`1 -> 3`).
 - `Morning Cold-Boot Disconnection`: Adds `PrinterFixLogonReconnect` logon task, disables Fast Startup and NIC power saving, and locks default printer settings across local user profiles.
 - `Print Spooler Crash Recovery`: Sets `sc.exe failure spooler reset= 86400 actions= restart/2000/restart/5000/restart/10000` for 2-second automatic restart.
 

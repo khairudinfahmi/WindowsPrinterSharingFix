@@ -1090,7 +1090,7 @@
                     </div>
 
                     <p class="text-slate-600 dark:text-slate-300 leading-relaxed mb-8 text-lg relative z-10">
-                        <strong>Windows Printer Sharing Fix (v2.4.5)</strong> is an standalone PowerShell utility
+                        <strong>Windows Printer Sharing Fix (v2.4.5)</strong> is a standalone PowerShell utility
                         for fixing network printer sharing errors across modern Windows versions. It handles the conflicts between strict Windows security
                         policies (PrintNightmare restrictions, RPC over Named Pipes enforcements, mandatory SMB signing) and everyday LAN office printing workflows.
                     </p>
@@ -2482,6 +2482,9 @@
                 if (localState.currentMenu === '7' && (input === '6' || input === '96')) {
                     return executeLocalCommand('-fix0x006');
                 }
+                if (localState.currentMenu === '3' && input === '11') {
+                    return executeLocalCommand('forceguest');
+                }
 
                 // Global Code Triggers for Modes
                 if (lower === '91') return executeLocalCommand('-verify');
@@ -2509,6 +2512,23 @@
                             '  [!] IMPORTANT: Print directly to the Local-Port printer. Do NOT double-click \\\\Host\\Share in Explorer.'
                         ],
                         lastCommand: '-Fix0x006'
+                    };
+                }
+
+                if (lower === '3-11' || lower === 'forceguest') {
+                    return {
+                        state: localState, banner: getLocalBanner(localState), verifyReport: runLocalVerify(localState),
+                        consoleLines: [
+                            '  ======================================================================',
+                            '     LOCAL SHARING MODEL (HKLM\\...\\Control\\Lsa\\ForceGuest)',
+                            '  ======================================================================',
+                            '  Classic (ForceGuest=0): local users authenticate as themselves.',
+                            '  [1] Classic: local users access shares as themselves.',
+                            '  [2] Guest only: local network logons use Guest.',
+                            '  [*] Atomic LSA backup verified (C:\\WindowsPrinterSharingFixBackup\\Lsa.orig.reg).',
+                            '  [+] Sharing mode ready (ForceGuest=0 / Classic).'
+                        ],
+                        lastCommand: '[3-11] ForceGuest'
                     };
                 }
 
