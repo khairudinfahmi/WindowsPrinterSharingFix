@@ -1,0 +1,55 @@
+# Windows Printer Sharing Fix (v2.4.5)
+> PowerShell tool to diagnose and fix Windows network printer sharing, RPC protocol restrictions, SMB signing blocks, Win10-to-Win11 UNIDRV crashes (0x00000006), and Print Spooler issues across Windows 10, 11 (24H2, 25H2, 26H2), ARM64, and Windows Server 2016-2025.
+
+Windows Printer Sharing Fix is an open-source PowerShell script for resolving Windows network printing failures. It automates 50 targeted fixes across the Windows Registry, Windows Defender Firewall, Service Control Manager (SCM), Local Security Authority (LSA), SMB settings, and Task Scheduler.
+
+## Quick Launch
+
+Run in an elevated PowerShell prompt (Administrator):
+
+```powershell
+irm https://raw.githubusercontent.com/khairudinfahmi/WindowsPrinterSharingFix/main/src/WindowsPrinterSharingFix.ps1 | iex
+```
+
+Or download the signed portable executable or installer from GitHub Releases:
+https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/latest
+
+## CLI Switches
+
+System admins and RMM tools can run fixes or checks directly from the command line:
+
+- `.\WindowsPrinterSharingFix.exe -AllFix`: Runs all 50 automated fixes.
+- `.\WindowsPrinterSharingFix.exe -ExtremePath`: Windows 11 24H2/25H2/26H2 & ARM64 preset (relaxes SMB signing, enables RPC over Named Pipes, aligns NTLMv2, disables WPP).
+- `.\WindowsPrinterSharingFix.exe -Fix0x006 -ServerIP <IP> -ShareName <Share> -DriverName "<Driver>"`: Fixes Win10-to-Win11 Error `0x00000006` / `splwow64` crash (restores 10 Win10 UNIDRV/GDL files, deletes `Old\` and `*.BUD`, sets `PackagePointAndPrintOnly = 1` on Win10, validates signed local driver `InfPath`, binds Local Port printer, and verifies live via `Get-PrintConfiguration`).
+- `.\WindowsPrinterSharingFix.exe -SilentAllFix` (or `-nuke`): Runs ALLFIX unattended and reboots immediately.
+- `.\WindowsPrinterSharingFix.exe -Verify`: Read-only check of 48 registry keys, handles, V3 DLLs, services, and tasks (exit code `0` if OK, `1` if drift found).
+- `.\WindowsPrinterSharingFix.exe -Plan`: Dry-run showing what ALLFIX would change without modifying anything.
+- `.\WindowsPrinterSharingFix.exe -Analyze`: Compares live settings against expected values and prints targeted recommendations.
+- `.\WindowsPrinterSharingFix.exe -Audit`: Saves a full text audit report (OS, registry checks, installed printers, driver `InfPath`, V3 spool files, PrintService errors) in `C:\WindowsPrinterSharingFixBackup`.
+- `.\WindowsPrinterSharingFix.exe -Debug`: Runs ALLFIX with post-write registry readback checks.
+- `.\WindowsPrinterSharingFix.exe -NoPause`: Skips pause prompts for unattended scripts.
+- `.\WindowsPrinterSharingFix.exe -Language EN|ID`: Sets English or Indonesian UI.
+
+## Error Code Quick Lookup
+
+- `0x0000011b` (`RpcAuthnLevelPrivacyEnabled = 0`): Fixes RPC authentication blocks added by CVE-2021-1678 updates.
+- `0x00000006` / `splwow64` (`RtlLogUnexpectedCodepath`): Restores native Windows 10 UNIDRV/GDL files from DriverStore, clears `Old\` + `*.BUD` caches and stale `Client Side Rendering Print Provider` keys, locks `PackagePointAndPrintOnly = 1` on Win10, and binds a Local Port printer with a signed local driver (`Module 96` / `-Fix0x006`).
+- `0x00000709` / `0x7c`: Aligns Point & Print Workgroup policies (`InForest = 0`, `TrustedServers = 0`, `Restricted = 0`), clears stale connection handles, or maps a Local Port to `\\HOST\PRINTER` (`Module 86`).
+- `0x00000bc4` / `0x80070bc4` (No Printers Found): Sets `RpcUseNamedPipeProtocol = 1`, `RpcOverNamedPipes = 1`, and `RegisterSpoolerRemoteRpcEndPoint = 1`.
+- `0x00000040` (Network Name No Longer Available): Sets `KeepConn = 65535`, extends SMB session timeout, and enables NetBIOS over TCP/IP.
+- `0x80070035` (Network Path Not Found): Starts `fdPHost`, `FDResPub`, `SSDPSRV`, and `upnphost`.
+- `0x000006d1` (Client-Side Rendering): Sets `ForceCSREMFDespooling = 0` and `RemovePrintersAtLogoff = 0` on `Client Side Rendering Print Provider`.
+- `0x80070005` (Access Denied): Resets NTFS ACLs on `C:\Windows\System32\spool\PRINTERS` for `S-1-1-0` (Everyone).
+- `0x00000002` (Driver File Copy Block): Sets `CopyFilesPolicy = 1` and `UseSharedSpooler = 1`.
+- `0x0000007e` (Missing Module / Bitness Mismatch): Copies missing `mscms.dll` into `x64\3` and `W32X86\3`.
+- `Windows 11 24H2 SMB Signing Block`: Sets `RequireSecuritySignature = 0` and `AllowInsecureGuestAuth = 1`.
+- `Morning Cold-Boot Disconnection`: Adds `PrinterFixLogonReconnect` logon task, disables Fast Startup and NIC power saving, and locks default printer settings across local user profiles.
+- `Print Spooler Crash Recovery`: Sets `sc.exe failure spooler reset= 86400 actions= restart/2000/restart/5000/restart/10000` for 2-second automatic restart.
+
+## References
+
+- [Main Repository](https://github.com/khairudinfahmi/WindowsPrinterSharingFix)
+- [Live Documentation & Interactive Console](https://khairudinfahmi.github.io/WindowsPrinterSharingFix/)
+- [Offline HTML Documentation](https://github.com/khairudinfahmi/WindowsPrinterSharingFix/blob/main/docs/documentation.html)
+- [Changelog](https://github.com/khairudinfahmi/WindowsPrinterSharingFix/blob/main/CHANGELOG.md)
+- [Source Code](https://github.com/khairudinfahmi/WindowsPrinterSharingFix/blob/main/src/WindowsPrinterSharingFix.ps1)

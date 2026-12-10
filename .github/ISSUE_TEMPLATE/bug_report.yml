@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a bug, printer error, or script issue
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Please fill out the details below so we can reproduce and fix the issue quickly.
+  - type: input
+    id: version
+    attributes:
+      label: Tool Version
+      placeholder: e.g. v2.4.5
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows Version & Build (Host & Client)
+      placeholder: e.g. Host Win11 24H2 (26100), Client Win10 22H2 (19045)
+    validations:
+      required: true
+  - type: input
+    id: error_code
+    attributes:
+      label: Error Code / Symptom
+      placeholder: e.g. 0x00000006, 0x00000709, 0x0000011b, splwow64 crash
+    validations:
+      required: true
+  - type: input
+    id: printer_model
+    attributes:
+      label: Printer Model & Connection
+      placeholder: e.g. Epson LX-310 via USB shared over LAN
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps Taken & What Happened
+      placeholder: Which menu option or CLI switch did you run, and what error appeared?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Audit or Log Output (Optional)
+      description: Paste relevant lines from `.\WindowsPrinterSharingFix.ps1 -Audit` or `C:\WindowsPrinterSharingFixLog.txt` (remove any private IPs/passwords).
+      render: text
+    validations:
+      required: false

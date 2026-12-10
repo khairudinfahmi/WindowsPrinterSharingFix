@@ -21,6 +21,7 @@ release/*
 *.log
 *.txt
 !llms.txt
+!robots.txt
 *.tmp
 *release-notes*.md
 scratch/
@@ -48,3 +49,5 @@ Desktop.ini
 
 tes langsung untuk versi (shared) langsung terhubung/
 fixedpengalamanlangsung/
+__pycache__/
+*.pyc

@@ -49,6 +49,7 @@ System admins and RMM tools can run fixes or checks directly from the command li
 ## References
 
 - [Main Repository](https://github.com/khairudinfahmi/WindowsPrinterSharingFix)
+- [Live Documentation & Interactive Console](https://khairudinfahmi.github.io/WindowsPrinterSharingFix/)
 - [Offline HTML Documentation](https://github.com/khairudinfahmi/WindowsPrinterSharingFix/blob/main/docs/documentation.html)
 - [Changelog](https://github.com/khairudinfahmi/WindowsPrinterSharingFix/blob/main/CHANGELOG.md)
 - [Source Code](https://github.com/khairudinfahmi/WindowsPrinterSharingFix/blob/main/src/WindowsPrinterSharingFix.ps1)

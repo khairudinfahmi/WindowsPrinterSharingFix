@@ -23,6 +23,7 @@
 
   <p>
     <a href="#quick-start-guide"><b>Quick Start</b></a> •
+    <a href="https://khairudinfahmi.github.io/WindowsPrinterSharingFix/"><b>Live Docs &amp; Simulator</b></a> •
     <a href="#option-1-official-windows-installer-recommended"><b>Download Installer</b></a> •
     <a href="#instant-error-code-quick-lookup-matrix"><b>Instant Error Matrix</b></a> •
     <a href="#option-4-unattended-cli-switches-automation--rmm"><b>CLI Automation</b></a> •

@@ -1,0 +1,25 @@
+name: Feature Request
+description: Suggest a new fix module, printer quirk, or improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What Windows printer sharing issue or workflow are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the fix, registry key, CLI option, or menu item you would like added.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Target Windows Environment
+      placeholder: e.g. Windows 11 25H2 Workgroup / Active Directory / Server 2025
+    validations:
+      required: false
