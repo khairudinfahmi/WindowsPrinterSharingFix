@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows Printer Sharing Fix - v2.4.5
+    Windows Printer Sharing Fix - v2.4.6
     @KHAIRUDINFAHMI
 
 .PARAMETER nuke
@@ -47,10 +47,11 @@ param(
 
 $DebugPreference = 'SilentlyContinue'
 
-$script:version    = "2.4.5"
-$script:backupDir  = "C:\WindowsPrinterSharingFixBackup"
+$script:version    = "2.4.6"
+$script:backupDir  = "$env:SystemDrive\WindowsPrinterSharingFixBackup"
 $script:silentNuke = $nuke
 $script:NoPause    = [bool]$NoPause
+$script:DeferSpoolerRestart = $false
 
 # Detect execution host environment (.exe vs .ps1) FIRST before WOW64 check
 $script:isExe = $false
@@ -74,11 +75,11 @@ if ([Environment]::Is64BitOperatingSystem -and (-not [Environment]::Is64BitProce
                     if ($kvp.Value.IsPresent) { $relaunchArgs += "-$($kvp.Key)" }
                 } else {
                     $relaunchArgs += "-$($kvp.Key)"
-                    $relaunchArgs += "`"$($kvp.Value)`""
+                    $relaunchArgs += "`"$($kvp.Value -replace '"', '\"')`""
                 }
             }
-            Start-Process -FilePath $sysNativePs -ArgumentList ($relaunchArgs -join " ") -Wait -NoNewWindow
-            exit $LASTEXITCODE
+            $relProc = Start-Process -FilePath $sysNativePs -ArgumentList ($relaunchArgs -join " ") -Wait -NoNewWindow -PassThru
+            exit $(if ($relProc) { $relProc.ExitCode } else { 0 })
         }
     }
 }
@@ -104,7 +105,7 @@ if ($Language -and $Language -match '^(EN|ID)$') {
 
 $script:logFile = $null
 $candidateLogs = @(
-    "C:\WindowsPrinterSharingFixLog.txt",
+    "$env:SystemDrive\WindowsPrinterSharingFixLog.txt",
     "$env:TEMP\WindowsPrinterSharingFixLog.txt",
     "$env:USERPROFILE\Desktop\WindowsPrinterSharingFixLog.txt"
 )
@@ -226,7 +227,7 @@ function Set-SafeReg {
         }
     }
     $full = "$Path\$Name"
-    $curObj = Microsoft.PowerShell.Management\Get-ItemProperty -Path $Path -Name $Name -ErrorAction SilentlyContinue
+    $curObj = Microsoft.PowerShell.Management\Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
     $current = if ($null -ne $curObj) { $curObj.$Name } else { $null }
     $curDisplay = if ($null -eq $current) { "<null>" } elseif ($current -is [System.Array]) { ($current -join ",") } else { "$current" }
     $expDisplay = if ($null -eq $Value) { "<null>" } elseif ($Value -is [System.Array]) { ($Value -join ",") } else { "$Value" }
@@ -260,12 +261,12 @@ function Set-SafeReg {
     if ($script:IsReadOnlyMode) { return }
 
     try {
-        if (-not (Microsoft.PowerShell.Management\Test-Path -Path $Path)) {
+        if (-not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path)) {
             Microsoft.PowerShell.Management\New-Item -Path $Path -Force:$useForce -ErrorAction Stop | Out-Null
         }
-        Microsoft.PowerShell.Management\Set-ItemProperty -Path $Path -Name $Name -Value $Value -Type $Type -Force:$useForce -ErrorAction Stop
+        Microsoft.PowerShell.Management\Set-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -Type $Type -Force:$useForce -ErrorAction Stop
         if ($script:IsDebugMode) {
-            $actualObj = Microsoft.PowerShell.Management\Get-ItemProperty -Path $Path -Name $Name -ErrorAction SilentlyContinue
+            $actualObj = Microsoft.PowerShell.Management\Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
             $actual = if ($null -ne $actualObj) { $actualObj.$Name } else { $null }
             $isMatch = $false
             if ($Type -eq "MultiString" -or $Value -is [System.Array] -or $actual -is [System.Array]) {
@@ -296,6 +297,7 @@ function Set-SafeReg {
         } elseif (-not $Silent) {
             Write-Log "Set-SafeReg failed: $full : $($_.Exception.Message)" -Type "ERROR" -NoConsole
         }
+        if ($PSBoundParameters['ErrorAction'] -eq 'Stop') { throw }
     }
 }
 
@@ -305,9 +307,9 @@ function Remove-SafeReg {
         [string]$Name = "",
         [switch]$RecurseChildrenOnly
     )
-    if (-not (Test-Path $Path)) { return }
+    if (-not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path)) { return }
     if ($Name) {
-        $cur = Get-ItemProperty -Path $Path -Name $Name -ErrorAction SilentlyContinue
+        $cur = Microsoft.PowerShell.Management\Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
         if ($null -eq $cur) { return }
         if ($script:IsPlanMode) {
             $script:PlanChangeCount++
@@ -315,13 +317,13 @@ function Remove-SafeReg {
             return
         }
         if ($script:IsReadOnlyMode) { return }
-        Remove-ItemProperty -Path $Path -Name $Name -Force -ErrorAction SilentlyContinue
+        Microsoft.PowerShell.Management\Remove-ItemProperty -LiteralPath $Path -Name $Name -Force -ErrorAction SilentlyContinue
         if ($script:IsDebugMode) {
             Write-Host "  [DEBUG][PURGED-VAL] $Path\$Name" -ForegroundColor DarkGreen
             Write-Log "DEBUG PURGED-VAL: $Path\$Name" -Type "INFO" -NoConsole
         }
     } elseif ($RecurseChildrenOnly) {
-        $children = @(Get-ChildItem -Path $Path -ErrorAction SilentlyContinue)
+        $children = @(Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue)
         if ($children.Count -eq 0) { return }
         if ($script:IsPlanMode) {
             $script:PlanChangeCount += $children.Count
@@ -329,9 +331,11 @@ function Remove-SafeReg {
             return
         }
         if ($script:IsReadOnlyMode) { return }
-        $children | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($child in $children) {
+            Microsoft.PowerShell.Management\Remove-Item -LiteralPath $child.PSPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
         if ($script:IsDebugMode) {
-            $rem = @(Get-ChildItem -Path $Path -ErrorAction SilentlyContinue).Count
+            $rem = @(Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue).Count
             Write-Host "  [DEBUG][PURGED-SUBKEYS] $Path (Removed: $($children.Count), Remaining: $rem)" -ForegroundColor $(if ($rem -eq 0) { "DarkGreen" } else { "Red" })
             Write-Log "DEBUG PURGED-SUBKEYS: $Path (Removed: $($children.Count), Remaining: $rem)" -Type "INFO" -NoConsole
         }
@@ -342,10 +346,315 @@ function Remove-SafeReg {
             return
         }
         if ($script:IsReadOnlyMode) { return }
-        Remove-Item -Path $Path -Recurse -Force -ErrorAction SilentlyContinue
+        Microsoft.PowerShell.Management\Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
         if ($script:IsDebugMode) {
-            $exists = Test-Path $Path
+            $exists = Microsoft.PowerShell.Management\Test-Path -LiteralPath $Path
             Write-Host "  [DEBUG][PURGED-KEY] $Path (Deleted=$(-not $exists))" -ForegroundColor $(if (-not $exists) { "DarkGreen" } else { "Red" })
+        }
+    }
+}
+
+function Disable-ConsoleQuickEdit {
+    <#
+    .SYNOPSIS
+        Disables legacy conhost QuickEdit Mode (ENABLE_QUICK_EDIT_MODE = 0x0040) so accidental
+        mouse clicks or RDP focus glitches cannot pause Write-Host stdout indefinitely.
+    #>
+    if ($script:skipInteractiveLoop -eq $true) { return }
+    try {
+        if ([System.Console]::IsInputRedirected -or (-not [Environment]::UserInteractive)) { return }
+        if (-not ('WinPrinterConsoleMode' -as [type])) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinPrinterConsoleMode {
+    private const int STD_INPUT_HANDLE = -10;
+    private const uint ENABLE_QUICK_EDIT_MODE = 0x0040;
+    private const uint ENABLE_EXTENDED_FLAGS  = 0x0080;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
+
+    public static bool DisableQuickEdit() {
+        IntPtr hStdin = GetStdHandle(STD_INPUT_HANDLE);
+        if (hStdin == IntPtr.Zero || hStdin == new IntPtr(-1)) return false;
+        uint mode;
+        if (!GetConsoleMode(hStdin, out mode)) return false;
+        mode = (mode & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS;
+        return SetConsoleMode(hStdin, mode);
+    }
+}
+"@ -ErrorAction SilentlyContinue
+        }
+        if ('WinPrinterConsoleMode' -as [type]) {
+            [void][WinPrinterConsoleMode]::DisableQuickEdit()
+        }
+    } catch {}
+}
+
+function Invoke-TimedNativeCommand {
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    param(
+        [Parameter(Mandatory=$true)][string]$FilePath,
+        [string]$Arguments = "",
+        [int]$TimeoutMs = 15000
+    )
+    $proc = $null
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName               = $FilePath
+        $psi.Arguments              = $Arguments
+        $psi.RedirectStandardInput  = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError  = $true
+        $psi.UseShellExecute        = $false
+        $psi.CreateNoWindow         = $true
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+
+        try { $proc.StandardInput.Close() } catch {}
+
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+
+        $exited = $proc.WaitForExit($TimeoutMs)
+        if (-not $exited) {
+            try { $proc.Kill() } catch {}
+            Write-Log "Command timed out after ${TimeoutMs}ms and was terminated: $FilePath $Arguments" -Type "WARNING" -NoConsole
+            return [PSCustomObject]@{
+                TimedOut = $true
+                ExitCode = -1
+                StdOut   = ""
+                StdErr   = ""
+            }
+        }
+
+        $outText = if ($stdoutTask.Wait(2000)) { $stdoutTask.Result } else { "" }
+        $errText = if ($stderrTask.Wait(2000)) { $stderrTask.Result } else { "" }
+        return [PSCustomObject]@{
+            TimedOut = $false
+            ExitCode = $proc.ExitCode
+            StdOut   = $outText
+            StdErr   = $errText
+        }
+    } catch {
+        Write-Log "Invoke-TimedNativeCommand failed ($FilePath): $($_.Exception.Message)" -Type "WARNING" -NoConsole
+        return [PSCustomObject]@{
+            TimedOut = $false
+            ExitCode = -1
+            StdOut   = ""
+            StdErr   = $_.Exception.Message
+        }
+    } finally {
+        if ($null -ne $proc) {
+            try { $proc.Dispose() } catch {}
+        }
+    }
+}
+
+function Invoke-SafeSpoolerControl {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [ValidateSet('Stop', 'Start', 'Restart')]
+        [string]$Action = 'Restart',
+        [int]$TimeoutSeconds = 15,
+        [switch]$KillHelpers,
+        [switch]$ForceImmediate
+    )
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return $true }
+    if ($Action -eq 'Restart' -and $script:DeferSpoolerRestart -and (-not $ForceImmediate)) {
+        if ($script:IsDebugMode) {
+            Write-Host "  [DEBUG] Spooler restart deferred (batch mode)." -ForegroundColor DarkCyan
+        }
+        return $true
+    }
+
+    $stopSpooler = {
+        $sc = $null
+        try {
+            $sc = New-Object System.ServiceProcess.ServiceController('Spooler')
+            if ($sc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                if ($sc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+                    try { $sc.Stop() } catch {}
+                }
+                try {
+                    $sc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds($TimeoutSeconds))
+                } catch {
+                    Get-Process -Name "spoolsv" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Seconds 1
+                    try {
+                        $sc.Refresh()
+                        if ($sc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                            $sc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(5))
+                        }
+                    } catch {}
+                }
+            }
+        } catch {
+            Get-Process -Name "spoolsv" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 1
+        } finally {
+            if ($null -ne $sc) { try { $sc.Dispose() } catch {} }
+        }
+        if ($KillHelpers) {
+            Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
+                Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 600
+        }
+    }
+
+    $startSpooler = {
+        $sc = $null
+        try {
+            $sc = New-Object System.ServiceProcess.ServiceController('Spooler')
+            $sc.Refresh()
+            if ($sc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
+                if ($sc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+                    Get-Process -Name "spoolsv" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Seconds 1
+                    $sc.Refresh()
+                }
+                if ($sc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+                    try { $sc.Start() } catch {}
+                }
+                try {
+                    $sc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds($TimeoutSeconds))
+                } catch {}
+            }
+            $sc.Refresh()
+            return ($sc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running)
+        } catch {
+            return $false
+        } finally {
+            if ($null -ne $sc) { try { $sc.Dispose() } catch {} }
+        }
+    }
+
+    switch ($Action) {
+        'Stop'    { & $stopSpooler; return $true }
+        'Start'   { return (& $startSpooler) }
+        'Restart' { & $stopSpooler; Start-Sleep -Milliseconds 500; return (& $startSpooler) }
+    }
+    return $true
+}
+
+function Invoke-SafeServiceRestart {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory=$true)][string]$ServiceName,
+        [int]$TimeoutSeconds = 10
+    )
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return $true }
+    $sc = $null
+    try {
+        $sc = New-Object System.ServiceProcess.ServiceController($ServiceName)
+        if ($sc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+            if ($sc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::StopPending) {
+                try { $sc.Stop() } catch {}
+            }
+            try {
+                $sc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds($TimeoutSeconds))
+            } catch {
+                return $false
+            }
+        }
+        $sc.Refresh()
+        if ($sc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+            try { $sc.Start() } catch { return $false }
+            try {
+                $sc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds($TimeoutSeconds))
+            } catch {}
+        }
+        $sc.Refresh()
+        return ($sc.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running)
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $sc) { try { $sc.Dispose() } catch {} }
+    }
+}
+
+function Invoke-SafeEnableOptionalFeature {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory=$true)][string]$FeatureName,
+        [int]$TimeoutMs = 30000
+    )
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return "Skipped" }
+    try {
+        $feat = Get-WindowsOptionalFeature -Online -FeatureName $FeatureName -ErrorAction SilentlyContinue
+        if (-not $feat) { return "NotAvailable" }
+        if ($feat.State -eq 'Enabled') { return "AlreadyEnabled" }
+        if ($feat.State -ne 'Disabled') { return "Skipped" }
+        if ($script:DeferSpoolerRestart -and (Get-Process -Name "TiWorker" -ErrorAction SilentlyContinue)) {
+            Write-Log "Skipping optional feature '$FeatureName' during batch run because TrustedInstaller (TiWorker) is active." -Type "INFO" -NoConsole
+            return "DeferredBusy"
+        }
+        $res = Invoke-TimedNativeCommand -FilePath "dism.exe" -Arguments "/online /enable-feature /featurename:$FeatureName /norestart /quiet" -TimeoutMs $TimeoutMs
+        if ($res.TimedOut) { return "TimedOut" }
+        if ($res.ExitCode -eq 0 -or $res.ExitCode -eq 3010) { return "Enabled" }
+        return "Failed"
+    } catch {
+        return "Failed"
+    }
+}
+
+function Invoke-SystemVaultCmdKey {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory=$true)][string[]]$Targets,
+        [Parameter(Mandatory=$true)][System.Management.Automation.PSCredential]$Credential
+    )
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return $true }
+    $sysPs1 = $null
+    try {
+        if (-not (Test-Path $script:backupDir)) { New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null }
+        $randTag  = [System.IO.Path]::GetRandomFileName().Substring(0, 6)
+        $sysPs1   = Join-Path $script:backupDir "SysVaultInject_$randTag.ps1"
+        $taskName = "PrinterCredSystemInject_$randTag"
+
+        $netCred  = $Credential.GetNetworkCredential()
+        $escUser  = $netCred.UserName -replace "'", "''"
+        $escPass  = $netCred.Password -replace "'", "''"
+        $cmdLines = @()
+        foreach ($t in $Targets) {
+            $escTgt = $t -replace "'", "''"
+            $cmdLines += "& cmdkey.exe ('/add:' + '$escTgt') ('/user:' + '$escUser') ('/pass:' + '$escPass') > `$null 2>&1"
+        }
+        $psContent = @(
+            '$ErrorActionPreference = ''SilentlyContinue'''
+            ($cmdLines -join "`r`n")
+            'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue'
+        ) -join "`r`n"
+
+        Set-Content -LiteralPath $sysPs1 -Value $psContent -Encoding UTF8 -Force -ErrorAction Stop
+        $trCmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$sysPs1`""
+        $cRes = Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/create /tn `"$taskName`" /tr `"$($trCmd -replace '"', '\"')`" /sc once /st 00:00 /ru `"SYSTEM`" /rl HIGHEST /f" -TimeoutMs 10000
+        if (-not $cRes.TimedOut -and $cRes.ExitCode -eq 0) {
+            [void](Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/run /tn `"$taskName`"" -TimeoutMs 10000)
+            Start-Sleep -Seconds 2
+            [void](Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/delete /tn `"$taskName`" /f" -TimeoutMs 10000)
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        if ($sysPs1 -and (Test-Path -LiteralPath $sysPs1)) {
+            Remove-Item -LiteralPath $sysPs1 -Force -ErrorAction SilentlyContinue
         }
     }
 }
@@ -388,10 +697,10 @@ function Restart-Elevated {
     if ($script:IsPlanMode)    { $forwardArgs += "-Plan" }
     if ($script:IsVerifyMode)  { $forwardArgs += "-Verify" }
     if ($Fix0x006)             { $forwardArgs += "-Fix0x006" }
-    if ($ServerIP)             { $forwardArgs += "-ServerIP `"$($ServerIP -replace '"','"')`"" }
-    if ($ShareName)            { $forwardArgs += "-ShareName `"$($ShareName -replace '"','"')`"" }
-    if ($PrinterName)          { $forwardArgs += "-PrinterName `"$($PrinterName -replace '"','"')`"" }
-    if ($DriverName)           { $forwardArgs += "-DriverName `"$($DriverName -replace '"','"')`"" }
+    if ($ServerIP)             { $forwardArgs += "-ServerIP `"$($ServerIP -replace '"', '\"')`"" }
+    if ($ShareName)            { $forwardArgs += "-ShareName `"$($ShareName -replace '"', '\"')`"" }
+    if ($PrinterName)          { $forwardArgs += "-PrinterName `"$($PrinterName -replace '"', '\"')`"" }
+    if ($DriverName)           { $forwardArgs += "-DriverName `"$($DriverName -replace '"', '\"')`"" }
     if ($script:NoPause)       { $forwardArgs += "-NoPause" }
 
     if ($script:isExe) {
@@ -439,6 +748,7 @@ if (-not (Test-Administrator) -and $script:skipElevationCheck -ne $true) {
         Restart-Elevated
     }
 }
+Disable-ConsoleQuickEdit
 Initialize-Log
 
 function Fix-RpcAuthn0x0000011b {
@@ -508,6 +818,7 @@ function Restore-Win10UnidrvCore {
         and purges stale Old\ and compiled *.BUD caches to eliminate Error 0x00000006 & splwow64 crashes.
     #>
     [CmdletBinding()]
+    [OutputType([bool])]
     param(
         [switch]$ForceRestore,
         [switch]$SkipServiceControl,
@@ -534,10 +845,8 @@ function Restore-Win10UnidrvCore {
     $isEN = ($script:lang -eq "EN")
     try {
         if (-not $SkipServiceControl) {
-            Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-            Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
-                Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
+            [void](Invoke-SafeSpoolerControl -Action Stop -KillHelpers -ForceImmediate)
+            Start-Sleep -Seconds 1
         }
 
         if (-not (Test-Path $dstDir)) {
@@ -624,14 +933,14 @@ function Restore-Win10UnidrvCore {
         }
 
         if (-not $SkipServiceControl) {
-            Start-Service -Name Spooler -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
+            [void](Invoke-SafeSpoolerControl -Action Start -ForceImmediate)
+            Start-Sleep -Seconds 1
         }
         return $true
     } catch {
         Write-Log "Restore-Win10UnidrvCore exception: $($_.Exception.Message)" -Type "ERROR" -NoConsole
         if (-not $SkipServiceControl) {
-            Start-Service -Name Spooler -ErrorAction SilentlyContinue
+            [void](Invoke-SafeSpoolerControl -Action Start -ForceImmediate)
         }
         return $false
     }
@@ -645,6 +954,7 @@ function Invoke-SignedLocalPrinterBinding {
         + PrintService/Admin Level 2 event verification.
     #>
     [CmdletBinding()]
+    [OutputType([bool])]
     param(
         [Parameter(Mandatory=$true)][string]$PortName,
         [string]$DriverName,
@@ -743,8 +1053,8 @@ function Invoke-SignedLocalPrinterBinding {
             $portRegPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports"
             if (-not (Test-Path $portRegPath)) { New-Item -Path $portRegPath -Force | Out-Null }
             Set-SafeReg -Path $portRegPath -Name $PortName -Value "" -Type String -Force
-            Restart-Service -Name Spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-            Start-Sleep -Seconds 2
+            [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
+            Start-Sleep -Seconds 1
             Write-Host $(if ($isEN) { "  [+] Created Local Port via Registry Bypass: $PortName" } else { "  [+] Port Lokal berhasil dibuat via Bypass Registri: $PortName" }) -ForegroundColor Green
         }
     } else {
@@ -875,9 +1185,9 @@ function Repair-Win10ToWin11Printer0x006 {
                 return
             }
         } else {
-            $ServerIP = Read-Host $(if ($isEN) { "  [?] Target Win11 Host IP or Hostname (e.g. 192.168.11.26)" } else { "  [?] Alamat IP atau Hostname Host Win11 (contoh: 192.168.11.26)" })
+            $ServerIP = Read-Host $(if ($isEN) { "  [?] Target Win11 Host IP or Hostname (e.g. 192.168.1.10)" } else { "  [?] Alamat IP atau Hostname Host Win11 (contoh: 192.168.1.10)" })
             if ([string]::IsNullOrWhiteSpace($ServerIP)) { return }
-            $ShareName = Read-Host $(if ($isEN) { "  [?] Exact Printer Share Name (e.g. epsonlx310sri)" } else { "  [?] Nama Share Printer persis (contoh: epsonlx310sri)" })
+            $ShareName = Read-Host $(if ($isEN) { "  [?] Exact Printer Share Name (e.g. SharedPrinter)" } else { "  [?] Nama Share Printer persis (contoh: SharedPrinter)" })
             if ([string]::IsNullOrWhiteSpace($ShareName)) { return }
         }
     }
@@ -892,33 +1202,34 @@ function Repair-Win10ToWin11Printer0x006 {
 
     # [1/6] Stop Print Spooler and handle-holding processes
     Write-Host $(if ($isEN) { "`n  [1/6] Stopping Spooler, splwow64, PrintIsolationHost & E_SM*..." } else { "`n  [1/6] Menghentikan Spooler, splwow64, PrintIsolationHost & E_SM*..." }) -ForegroundColor Yellow
-    Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-    Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
-        Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
+    [void](Invoke-SafeSpoolerControl -Action Stop -KillHelpers -ForceImmediate)
+    Start-Sleep -Seconds 1
 
     # [2/6] Restore native Windows 10 UNIDRV/GDL/PSCRIPT5 binaries & purge Old\ + *.BUD caches
     Write-Host $(if ($isEN) { "  [2/6] Restoring native UNIDRV/GDL framework binaries & purging Old\ / *.BUD caches..." } else { "  [2/6] Memulihkan file inti UNIDRV/GDL asli & membersihkan cache Old\ / *.BUD..." }) -ForegroundColor Yellow
     Restore-Win10UnidrvCore -SkipServiceControl | Out-Null
 
-    # [3/6] Clean stale Client Side Rendering cache for the remote print server (targeted)
+    # [3/6] Clean stale Client Side Rendering cache for the remote print server (native + WOW6432Node)
     Write-Host $(if ($isEN) { "  [3/6] Cleaning Client Side Rendering (CSR) cache for $ServerIP..." } else { "  [3/6] Membersihkan cache Client Side Rendering (CSR) untuk $ServerIP..." }) -ForegroundColor Yellow
     $csrCleaned = $false
     foreach ($csrRoot in @(
         "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider",
-        "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
+        "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider"
     )) {
         $srvKey = Join-Path $csrRoot "Servers\$ServerIP"
-        if (Test-Path $srvKey) {
+        if (Test-Path -LiteralPath $srvKey) {
             Remove-SafeReg -Path $srvKey
             $csrCleaned = $true
         }
-        if (Test-Path $csrRoot) {
-            Get-ChildItem -Path $csrRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' } | ForEach-Object {
-                $sidConnPath = Join-Path $_.PSPath "Printers\Connections"
-                if (Test-Path $sidConnPath) {
-                    Get-ChildItem -Path $sidConnPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "*,$ServerIP,*" } | ForEach-Object {
-                        Remove-SafeReg -Path $_.PSPath
+        if (Test-Path -LiteralPath $csrRoot) {
+            $sidKeys = @(Get-ChildItem -LiteralPath $csrRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' })
+            foreach ($sidKey in $sidKeys) {
+                $sidConnPath = Join-Path $sidKey.PSPath "Printers\Connections"
+                if (Test-Path -LiteralPath $sidConnPath) {
+                    $matchedConns = @(Get-ChildItem -LiteralPath $sidConnPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "*,$ServerIP,*" })
+                    foreach ($mc in $matchedConns) {
+                        Remove-SafeReg -Path $mc.PSPath
                         $csrCleaned = $true
                     }
                 }
@@ -945,8 +1256,8 @@ function Repair-Win10ToWin11Printer0x006 {
 
     # [5/6] Start Spooler, validate signed local driver, create Local Port & bind printer
     Write-Host $(if ($isEN) { "  [5/6] Starting Print Spooler & binding signed local driver to Local Port..." } else { "  [5/6] Menyalakan Print Spooler & menautkan driver lokal bertanda tangan ke Port Lokal..." }) -ForegroundColor Yellow
-    Start-Service -Name Spooler -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
+    [void](Invoke-SafeSpoolerControl -Action Start -ForceImmediate)
+    Start-Sleep -Seconds 1
 
     # [6/6] Bind signed local driver + create/update printer + live Get-PrintConfiguration verification
     Invoke-SignedLocalPrinterBinding -PortName $portName -DriverName $DriverName -PrinterName $PrinterName -ServerIP $ServerIP | Out-Null
@@ -959,7 +1270,10 @@ function Repair-Deep0x00000006AndV3Driver {
         Point & Print policy locks, and V3 Unidrv framework driver mismatches.
     #>
     [CmdletBinding()]
-    param([switch]$Silent)
+    param(
+        [switch]$Silent,
+        [switch]$SkipPointAndPrint
+    )
 
     $isEN = ($script:lang -eq "EN")
     Write-Log "Initiating Deep 10-Layer Repair for Error 0x00000006 & V3 Drivers..." -Type "INFO" -NoConsole
@@ -976,16 +1290,15 @@ function Repair-Deep0x00000006AndV3Driver {
             Write-Host "  [DEBUG] Stopping spooler & terminating handle-locking helper processes..." -ForegroundColor DarkCyan
         }
         try {
-            Stop-Service -Name spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-            Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
-                Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
+            [void](Invoke-SafeSpoolerControl -Action Stop -KillHelpers -ForceImmediate)
+            Start-Sleep -Milliseconds 800
         } catch {}
 
-        # --- LAYER 2: Purge HKLM Stale Remote Server / Connection Keys (Singular Provider + SYSTEM LanMan) ---
+        # --- LAYER 2: Purge HKLM Stale Remote Server / Connection Keys (Native + WOW6432Node CSR + SYSTEM LanMan) ---
         $hklmPurgePaths = @(
             "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider",
             "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers",
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider",
             "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Providers\LanMan Print Services\Servers",
             "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\LanMan Print Services\Servers",
             "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Connections",
@@ -1082,7 +1395,9 @@ function Repair-Deep0x00000006AndV3Driver {
         Restore-Win10UnidrvCore -SkipServiceControl -Silent:$Silent | Out-Null
 
         # --- LAYER 7: Point and Print Policy Alignment ---
-        Fix-AdvancedPointAndPrint
+        if (-not $SkipPointAndPrint) {
+            Fix-AdvancedPointAndPrint
+        }
 
         # --- LAYER 8: Client-Side Rendering (CSR) & EMF Despooling (Authentic Singular 'Provider') ---
         $polPrinters = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
@@ -1093,16 +1408,13 @@ function Repair-Deep0x00000006AndV3Driver {
         Remove-SafeReg -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
 
         # --- LAYER 9: SMB Session & Kerberos Flush ---
-        try { & net.exe use * /delete /y > $null 2>&1 } catch {}
-        try { & klist.exe purge > $null 2>&1 } catch {}
+        if (-not $script:DeferSpoolerRestart) {
+            [void](Invoke-TimedNativeCommand -FilePath "net.exe" -Arguments "use * /delete /y" -TimeoutMs 10000)
+            [void](Invoke-TimedNativeCommand -FilePath "klist.exe" -Arguments "purge" -TimeoutMs 8000)
+        }
 
         # --- LAYER 10: Clean Spooler Restart & State Validation ---
-        Start-Service -Name spooler -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 600
-        $spState = (Get-Service -Name spooler -ErrorAction SilentlyContinue).Status
-        if ($spState -ne 'Running') {
-            Start-Service -Name spooler -ErrorAction SilentlyContinue
-        }
+        [void](Invoke-SafeSpoolerControl -Action Start -ForceImmediate)
 
         Write-Log "Deep 10-Layer Repair for Error 0x00000006 & V3 Drivers successfully executed." -Type "SUCCESS" -NoConsole
         if (-not $Silent) {
@@ -1114,34 +1426,33 @@ function Repair-Deep0x00000006AndV3Driver {
 }
 
 function Fix-Deep0x00000709 {
+    param([switch]$SkipPointAndPrint)
     Write-Log "Deep fix 0x00000709 / 0x00000006 -- applying all RPC layers..." -Type "INFO" -NoConsole
     try {
         $rpcPath = "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC"
         if (-not (Test-Path $rpcPath)) { New-Item -Path $rpcPath -Force | Out-Null }
         Set-SafeReg -Path $rpcPath -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord -Force
-        Set-SafeReg -Path $rpcPath -Name RpcTcpEnable            -Value 1 -Type DWord -Force
         Set-SafeReg -Path $rpcPath -Name RpcProtocols            -Value 7 -Type DWord -Force
-        Set-SafeReg -Path $rpcPath -Name RpcOverNamedPipes       -Value 1 -Type DWord -Force
-        Set-SafeReg -Path $rpcPath -Name RpcAuthenticationLevel  -Value 0 -Type DWord -Force
+        Set-SafeReg -Path $rpcPath -Name RpcAuthentication       -Value 0 -Type DWord -Force
         Set-SafeReg -Path $rpcPath -Name ForceKerberosForRpc     -Value 0 -Type DWord -Force
 
         $polPrinters = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
         if (-not (Test-Path $polPrinters)) { New-Item -Path $polPrinters -Force | Out-Null }
         Set-SafeReg -Path $polPrinters -Name RegisterSpoolerRemoteRpcEndPoint -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+        Set-SafeReg -Path $polPrinters -Name CopyFilesPolicy                  -Value 2 -Type DWord -Force -ErrorAction SilentlyContinue
 
         $printPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Print"
         Set-SafeReg -Path $printPath -Name RpcAuthnLevelPrivacyEnabled -Value 0 -Type DWord -Force
-        Set-SafeReg -Path $printPath -Name DnsOnWire              -Value 1 -Type DWord -Force
-        Set-SafeReg -Path $printPath -Name CopyFilesPolicy        -Value 1 -Type DWord -Force
-        Set-SafeReg -Path $printPath -Name RpcOverNamedPipes       -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-        Set-SafeReg -Path $printPath -Name RpcOverTcp              -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+        Set-SafeReg -Path $printPath -Name DnsOnWire                   -Value 1 -Type DWord -Force
 
         $lanPath = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"
         Set-SafeReg -Path $lanPath -Name DisableStrictNameChecking -Value 1 -Type DWord -Force
 
-        # Apply Point & Print and 10-layer 0x00000006 remediation
-        Fix-AdvancedPointAndPrint
-        Repair-Deep0x00000006AndV3Driver -Silent
+        # Apply Point & Print once and 10-layer 0x00000006 remediation
+        if (-not $SkipPointAndPrint) {
+            Fix-AdvancedPointAndPrint
+        }
+        Repair-Deep0x00000006AndV3Driver -Silent -SkipPointAndPrint
 
         $deviceKey = "HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Windows"
         Set-SafeReg -Path $deviceKey -Name LegacyDefaultPrinterMode -Value 1 -Type DWord -Force
@@ -1149,7 +1460,8 @@ function Fix-Deep0x00000709 {
 
         $wppPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"
         if (-not (Test-Path $wppPath)) { New-Item -Path $wppPath -Force | Out-Null }
-        Set-SafeReg -Path $wppPath -Name Enabled -Value 0 -Type DWord -Force
+        Set-SafeReg -Path $wppPath -Name WindowsProtectedPrintMode -Value 0 -Type DWord -Force
+        Remove-SafeReg -Path $wppPath -Name WindowsProtectedPrintGroupPolicyState
 
         $lsaMSV = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"
         Set-SafeReg -Path $lsaMSV -Name NtlmMinClientSec -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
@@ -1233,28 +1545,31 @@ function Set-PostPatchTuesdayTask {
         # --- 1. Boot-Time Reapply Script (Runs under SYSTEM at boot) ---
         $scriptPath = Join-Path $script:backupDir "PrinterFixReapply.ps1"
         $fixScript = @'
-# 1. Enforce RPC Named Pipes and Printer Policies
+# 1. Enforce RPC Named Pipes and Official Microsoft Printer Policies
 if (-not (Test-Path "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC")) { New-Item "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC" -Force -EA SilentlyContinue | Out-Null }
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC" -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord -Force -EA SilentlyContinue
-Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC" -Name RpcTcpEnable -Value 1 -Type DWord -Force -EA SilentlyContinue
-Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC" -Name RpcOverNamedPipes -Value 1 -Type DWord -Force -EA SilentlyContinue
-Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC" -Name RpcAuthenticationLevel -Value 0 -Type DWord -Force -EA SilentlyContinue
+Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC" -Name RpcAuthentication -Value 0 -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC" -Name ForceKerberosForRpc -Value 0 -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC" -Name RpcProtocols -Value 7 -Type DWord -Force -EA SilentlyContinue
 
 if (-not (Test-Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers")) { New-Item "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Force -EA SilentlyContinue | Out-Null }
 Set-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name RegisterSpoolerRemoteRpcEndPoint -Value 1 -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name ForceCSREMFDespooling -Value 0 -Type DWord -Force -EA SilentlyContinue
+Set-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name CopyFilesPolicy -Value 2 -Type DWord -Force -EA SilentlyContinue
+Set-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name PrintDriverIsolationExecutionPolicy -Value 0 -Type DWord -Force -EA SilentlyContinue
 Remove-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name DisableClientSideRendering -Force -EA SilentlyContinue
 
 Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name RpcAuthnLevelPrivacyEnabled -Value 0 -Type DWord -Force -EA SilentlyContinue
 Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name DnsOnWire -Value 1 -Type DWord -Force -EA SilentlyContinue
-Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name CopyFilesPolicy -Value 1 -Type DWord -Force -EA SilentlyContinue
-Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name RpcOverNamedPipes -Value 1 -Type DWord -Force -EA SilentlyContinue
-Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name RpcOverTcp -Value 1 -Type DWord -Force -EA SilentlyContinue
 
 if (-not (Test-Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP")) { New-Item "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP" -Force -EA SilentlyContinue | Out-Null }
-Set-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP" -Name Enabled -Value 0 -Type DWord -Force -EA SilentlyContinue
+Set-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP" -Name WindowsProtectedPrintMode -Value 0 -Type DWord -Force -EA SilentlyContinue
+Remove-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP" -Name WindowsProtectedPrintGroupPolicyState -Force -EA SilentlyContinue
+
+if (-not (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config")) { New-Item "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config" -Force -EA SilentlyContinue | Out-Null }
+Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config" -Name VulnerableDriverBlocklistEnable -Value 0 -Type DWord -Force -EA SilentlyContinue
+if (-not (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy")) { New-Item "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Force -EA SilentlyContinue | Out-Null }
+Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -Value 0 -Type DWord -Force -EA SilentlyContinue
 
 if (-not (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System")) { New-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Force -EA SilentlyContinue | Out-Null }
 Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name LocalAccountTokenFilterPolicy -Value 1 -Type DWord -Force -EA SilentlyContinue
@@ -1380,6 +1695,14 @@ if ($spState -and $spState.Status -ne 'Running') { Start-Service spooler -EA Sil
 $isWin10 = ([System.Environment]::OSVersion.Version.Build -lt 22000)
 if ($isWin10) {
     $spoolV3Dir = Join-Path $env:WINDIR "System32\spool\DRIVERS\x64\3"
+    $driverStore = Join-Path $env:WINDIR "System32\DriverStore\FileRepository"
+    $srcDir = $null
+    if (Test-Path $driverStore) {
+        $ntprintDirs = Get-ChildItem -Path $driverStore -Directory -Filter "ntprint.inf_amd64_*" -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName "Amd64" } |
+            Where-Object { Test-Path (Join-Path $_ "UNIDRV.DLL") }
+        $srcDir = $ntprintDirs | Sort-Object { (Get-Item (Join-Path $_ "UNIDRV.DLL")).LastWriteTime } -Descending | Select-Object -First 1
+    }
     $needsUnidrvHeal = $false
     foreach ($chkDll in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL")) {
         $chkPath = Join-Path $spoolV3Dir $chkDll
@@ -1388,34 +1711,29 @@ if ($isWin10) {
             if ($bPart -ge 22000) { $needsUnidrvHeal = $true; break }
         }
     }
-    if (-not $needsUnidrvHeal) {
+    if (-not $needsUnidrvHeal -and $srcDir -and (Test-Path (Join-Path $spoolV3Dir "UNIDRV.DLL"))) {
         foreach ($chkGdl in @("STDDTYPE.GDL", "STDSCHEM.GDL", "STDSCHMX.GDL")) {
-            if (-not (Test-Path (Join-Path $spoolV3Dir $chkGdl))) { $needsUnidrvHeal = $true; break }
+            if ((Test-Path (Join-Path $srcDir $chkGdl)) -and (-not (Test-Path (Join-Path $spoolV3Dir $chkGdl)))) {
+                $needsUnidrvHeal = $true; break
+            }
         }
     }
-    if ($needsUnidrvHeal) {
-        $driverStore = Join-Path $env:WINDIR "System32\DriverStore\FileRepository"
-        $ntprintDirs = Get-ChildItem -Path $driverStore -Directory -Filter "ntprint.inf_amd64_*" -ErrorAction SilentlyContinue |
-            ForEach-Object { Join-Path $_.FullName "Amd64" } |
-            Where-Object { Test-Path (Join-Path $_ "UNIDRV.DLL") }
-        $srcDir = $ntprintDirs | Sort-Object { (Get-Item (Join-Path $_ "UNIDRV.DLL")).LastWriteTime } -Descending | Select-Object -First 1
-        if ($srcDir) {
-            Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
-            Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
-                Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
-            if (-not (Test-Path $spoolV3Dir)) { New-Item -Path $spoolV3Dir -ItemType Directory -Force | Out-Null }
-            foreach ($vf in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL", "UNIDRV.HLP", "STDDTYPE.GDL", "STDNAMES.GPD", "STDSCHEM.GDL", "STDSCHMX.GDL", "PSCRIPT5.DLL", "PS5UI.DLL")) {
-                $srcPath = Join-Path $srcDir $vf
-                if (Test-Path $srcPath) { Copy-Item -Path $srcPath -Destination (Join-Path $spoolV3Dir $vf) -Force -ErrorAction SilentlyContinue }
-            }
-            Remove-Item -Path (Join-Path $spoolV3Dir "Old") -Recurse -Force -ErrorAction SilentlyContinue
-            Get-ChildItem -Path $spoolV3Dir -Filter "*.BUD" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-            $pnpKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"
-            if (-not (Test-Path $pnpKey)) { New-Item -Path $pnpKey -Force | Out-Null }
-            Set-ItemProperty -Path $pnpKey -Name "PackagePointAndPrintOnly" -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-            Start-Service -Name Spooler -ErrorAction SilentlyContinue
+    if ($needsUnidrvHeal -and $srcDir) {
+        Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
+        Get-Process -Name "splwow64", "PrintIsolationHost", "printfilterpipelinesvc", "E_SM*" -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        if (-not (Test-Path $spoolV3Dir)) { New-Item -Path $spoolV3Dir -ItemType Directory -Force | Out-Null }
+        foreach ($vf in @("UNIDRV.DLL", "UNIDRVUI.DLL", "UNIRES.DLL", "UNIDRV.HLP", "STDDTYPE.GDL", "STDNAMES.GPD", "STDSCHEM.GDL", "STDSCHMX.GDL", "PSCRIPT5.DLL", "PS5UI.DLL")) {
+            $srcPath = Join-Path $srcDir $vf
+            if (Test-Path $srcPath) { Copy-Item -Path $srcPath -Destination (Join-Path $spoolV3Dir $vf) -Force -ErrorAction SilentlyContinue }
         }
+        Remove-Item -Path (Join-Path $spoolV3Dir "Old") -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $spoolV3Dir -Filter "*.BUD" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        $pnpKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"
+        if (-not (Test-Path $pnpKey)) { New-Item -Path $pnpKey -Force | Out-Null }
+        Set-ItemProperty -Path $pnpKey -Name "PackagePointAndPrintOnly" -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+        Start-Service -Name Spooler -ErrorAction SilentlyContinue
     }
 }
 
@@ -1495,12 +1813,11 @@ function Fix-Discovery0x00000bc4 {
         if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
 
         Set-SafeReg -Path $path -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord -Force -ErrorAction Stop
-        Set-SafeReg -Path $path -Name RpcTcpEnable -Value 1 -Type DWord -Force -ErrorAction Stop
         Set-SafeReg -Path $path -Name RpcProtocols -Value 0x7 -Type DWord -Force -ErrorAction Stop
-        Set-SafeReg -Path $path -Name RpcOverNamedPipes -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-        Set-SafeReg -Path $path -Name ForceSetup -Value 1 -Type DWord -Force -ErrorAction Stop
+        Set-SafeReg -Path $path -Name RpcAuthentication -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+        Set-SafeReg -Path $path -Name ForceKerberosForRpc -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
 
-        Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
+        [void](Invoke-SafeSpoolerControl -Action Restart)
         Write-Log "RPC Endpoint Mapper forced via Named Pipes & TCP." -Type "SUCCESS" -NoConsole
         Write-Host $(if ($script:lang -eq "EN") { "  [+] RPC printer discovery explicitly routed via Named Pipes." } else { "  [+] Penemuan printer RPC diarahkan melalui Named Pipes." }) -ForegroundColor Green
     }
@@ -1540,7 +1857,7 @@ function Fix-CSR {
         Remove-SafeReg -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers"
 
         if (-not $script:IsReadOnlyMode) {
-            Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
+            [void](Invoke-SafeSpoolerControl -Action Restart)
         }
         Write-Log "CSR successfully configured." -Type "SUCCESS" -NoConsole
         Write-Host $(if ($script:lang -eq "EN") { "  [+] Client-Side Rendering configured; Host and Client rendering aligned." } else { "  [+] Client-Side Rendering dikonfigurasi; Rendering Host dan Klien diselaraskan." }) -ForegroundColor Green
@@ -1553,12 +1870,7 @@ function Fix-CSR {
 function Reset-Spooler {
     Write-Log "Terminating Print Spooler & Purging Queue..." -Type "INFO"
     try {
-        Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-
-        Write-Log "Ensuring related processes (splwow64, printfilter) are terminated..." -Type "INFO"
-        Get-Process -Name "printfilterpipelinesvc", "splwow64", "PrintIsolationHost", "E_SM*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-
-        Start-Sleep -Seconds 1
+        [void](Invoke-SafeSpoolerControl -Action Stop -KillHelpers -ForceImmediate)
 
         Write-Log "Purging stale print spool files..." -Type "INFO"
         $spoolDir = "$env:SystemRoot\System32\Spool\Printers"
@@ -1566,10 +1878,11 @@ function Reset-Spooler {
         Remove-Item -Path "$spoolDir\*" -Force -Recurse -ErrorAction SilentlyContinue
         if (-not (Test-Path $spoolDir)) { New-Item -ItemType Directory -Path $spoolDir -Force | Out-Null }
 
-        Start-Sleep -Seconds 1
+        Start-Sleep -Milliseconds 500
 
         Set-Service spooler -StartupType Automatic -ErrorAction SilentlyContinue
-        Start-Service spooler -ErrorAction Stop -WarningAction SilentlyContinue
+        $started = Invoke-SafeSpoolerControl -Action Start -ForceImmediate
+        if (-not $started) { throw "Print Spooler failed to reach Running state." }
 
         Write-Log "Spooler successfully refreshed!" -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Print Spooler successfully purged and set to Automatic (Hard Reset)." -ForegroundColor Green
@@ -1590,6 +1903,12 @@ function Enable-SMBGuest {
         if (-not (Test-Path $pathServer)) { New-Item -Path $pathServer -Force | Out-Null }
         Set-SafeReg -Path $pathServer -Name EnableSecuritySignature -Value 0 -Type DWord -Force -ErrorAction Stop
 
+        try {
+            if (Get-Command Set-SmbClientConfiguration -ErrorAction SilentlyContinue) {
+                Set-SmbClientConfiguration -EnableInsecureGuestLogons $true -Confirm:$false -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+
         Write-Log "Guest access enabled." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] SMB credential protection lowered to permit Guest access." -ForegroundColor Green
     }
@@ -1601,11 +1920,13 @@ function Enable-SMBGuest {
 function Reset-Network {
     Write-Log "Network stack cache & name resolution refresh..." -Type "INFO" -NoConsole
     try {
-        $LASTEXITCODE = 0; ipconfig /flushdns > $null 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "ipconfig.exe" -Arguments "/flushdns" -TimeoutMs 10000)
         Clear-DnsClientCache -ErrorAction SilentlyContinue
-        $LASTEXITCODE = 0; ipconfig /registerdns > $null 2>&1
-        $LASTEXITCODE = 0; nbtstat -RR > $null 2>&1
-        try { & net.exe use * /delete /y > $null 2>&1 } catch {}
+        if (-not $script:DeferSpoolerRestart) {
+            [void](Invoke-TimedNativeCommand -FilePath "ipconfig.exe" -Arguments "/registerdns" -TimeoutMs 10000)
+            [void](Invoke-TimedNativeCommand -FilePath "nbtstat.exe" -Arguments "-RR" -TimeoutMs 10000)
+            [void](Invoke-TimedNativeCommand -FilePath "net.exe" -Arguments "use * /delete /y" -TimeoutMs 10000)
+        }
 
         Write-Log "Network resolution caches refreshed safely without kernel resets." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Network and DNS caches successfully flushed." -ForegroundColor Green
@@ -1684,20 +2005,15 @@ function Fix-NamedPipes {
         if (-not (Test-Path $rpcPath)) { New-Item -Path $rpcPath -Force | Out-Null }
 
         Set-SafeReg -Path $rpcPath -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord -Force
-        Set-SafeReg -Path $rpcPath -Name RpcTcpEnable -Value 1 -Type DWord -Force
         Set-SafeReg -Path $rpcPath -Name RpcProtocols -Value 0x7 -Type DWord -Force
-        Set-SafeReg -Path $rpcPath -Name RpcOverNamedPipes -Value 1 -Type DWord -Force
+        Set-SafeReg -Path $rpcPath -Name RpcAuthentication -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
         Set-SafeReg -Path $rpcPath -Name ForceKerberosForRpc -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
 
         $polPrinters = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
         if (-not (Test-Path $polPrinters)) { New-Item -Path $polPrinters -Force | Out-Null }
         Set-SafeReg -Path $polPrinters -Name RegisterSpoolerRemoteRpcEndPoint -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
 
-        $printPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Print"
-        Set-SafeReg -Path $printPath -Name RpcOverNamedPipes -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-        Set-SafeReg -Path $printPath -Name RpcOverTcp -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-
-        Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
+        [void](Invoke-SafeSpoolerControl -Action Restart)
         Write-Log "Named Pipes activated." -Type "SUCCESS" -NoConsole
         Write-Host $(if ($script:lang -eq "EN") { "  [+] RPC Named Pipes pathway for print spooling corrected." } else { "  [+] Jalur RPC Named Pipes untuk print spooling berhasil diselaraskan." }) -ForegroundColor Green
     }
@@ -1766,6 +2082,7 @@ function Backup-Registry {
             $outFile = Join-Path $script:backupDir $hive.File
             $origFile = Join-Path $script:backupDir $hive.OrigFile
             if (Test-Path $hive.RegPath) {
+                $global:LASTEXITCODE = 0
                 & reg.exe export "$($hive.Path)" "$outFile" /y > $null 2>&1
                 if ($global:LASTEXITCODE -eq 0) {
                     try {
@@ -1872,8 +2189,8 @@ function Reset-SpoolerPerm {
     try {
         $spoolDir = "$env:SystemRoot\System32\Spool\Printers"
         if (-not (Test-Path $spoolDir)) { New-Item -ItemType Directory -Path $spoolDir -Force | Out-Null }
-        & icacls "$spoolDir" /reset /t /c /q > $null 2>&1
-        & icacls "$spoolDir" /grant "*S-1-1-0:(OI)(CI)F" /T /C /Q > $null 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "icacls.exe" -Arguments "`"$spoolDir`" /reset /t /c /q" -TimeoutMs 15000)
+        [void](Invoke-TimedNativeCommand -FilePath "icacls.exe" -Arguments "`"$spoolDir`" /grant `"*S-1-1-0:(OI)(CI)F`" /T /C /Q" -TimeoutMs 15000)
         Write-Log "Spooler ACL reset & Everyone (S-1-1-0) grant complete." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Print queue directory permissions reset and granted to Everyone." -ForegroundColor Green
     }
@@ -1935,25 +2252,25 @@ function Add-Credential {
             }
         } catch {}
 
+        $safeU = $usr -replace '"', '\"'
+        $safeP = $pass -replace '"', '\"'
         foreach ($t in $targets) {
-            Start-Process -FilePath "cmdkey.exe" -ArgumentList "/add:$t", "/user:$usr", "/pass:`"$pass`"" -WindowStyle Hidden -Wait | Out-Null
+            $safeT = $t -replace '"', '\"'
+            [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "`"/add:$safeT`" `"/user:$safeU`" `"/pass:$safeP`"" -TimeoutMs 8000)
         }
         Write-Host "  [+] Credentials committed to Current User Vault ($($targets -join ', '))." -ForegroundColor Green
 
         # 2. Commit to NT AUTHORITY\SYSTEM Vault (Crucial for Local Port UNC Spooler printing)
-        foreach ($t in $targets) {
-            $taskName = "TempCmdKeySystemInject_$([System.IO.Path]::GetRandomFileName().Substring(0,6))"
-            $escapedPass = $pass -replace '"', '"'
-            $taskCmd = "cmdkey.exe /add:$t /user:$usr /pass:`"$escapedPass`""
-            & schtasks.exe /create /tn $taskName /tr $taskCmd /sc once /st 00:00 /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
-            if ($LASTEXITCODE -eq 0) {
-                & schtasks.exe /run /tn $taskName > $null 2>&1
-                Start-Sleep -Milliseconds 600
-                & schtasks.exe /delete /tn $taskName /f > $null 2>&1
-            }
+        $secPass = New-Object System.Security.SecureString
+        if ($pass) { foreach ($ch in $pass.ToCharArray()) { $secPass.AppendChar($ch) } }
+        $secPass.MakeReadOnly()
+        $sysCred = New-Object System.Management.Automation.PSCredential($usr, $secPass)
+        if (Invoke-SystemVaultCmdKey -Targets $targets -Credential $sysCred) {
+            Write-Host "  [+] Credentials committed to NT AUTHORITY\SYSTEM Vault for Print Spooler." -ForegroundColor Green
+            Write-Log "Credentials injected for $($targets -join ', ') into User and SYSTEM vaults." -Type "SUCCESS" -NoConsole
+        } else {
+            Write-Log "SYSTEM vault injection skipped/failed for $($targets -join ', ')." -Type "WARNING"
         }
-        Write-Host "  [+] Credentials committed to NT AUTHORITY\SYSTEM Vault for Print Spooler." -ForegroundColor Green
-        Write-Log "Credentials injected for $($targets -join ', ') into User and SYSTEM vaults." -Type "SUCCESS" -NoConsole
         Start-Sleep -Seconds 1
     }
     catch {
@@ -1985,17 +2302,32 @@ function Clean-Credential {
 }
 
 function Start-Troubleshooter {
-    Write-Log "Executing native Windows Troubleshooter..." -Type "INFO"
-    Start-Process msdt -ArgumentList '/id PrinterDiagnostic' -NoNewWindow
+    Write-Log "Executing native Windows Printer Troubleshooter..." -Type "INFO"
+    if ($script:buildNumber -ge 26100) {
+        try {
+            Start-Process "ms-contact-support://?ActivationType=2&ScenarioId=PrinterTroubleshooter" -ErrorAction Stop
+            return
+        } catch {
+            try {
+                Start-Process "ms-settings:troubleshoot" -ErrorAction Stop
+                return
+            } catch {}
+        }
+    }
+    if (Test-Path "$env:WINDIR\System32\msdt.exe") {
+        Start-Process msdt -ArgumentList '/id PrinterDiagnostic' -NoNewWindow
+    } else {
+        Start-Process "ms-settings:troubleshoot"
+    }
 }
 
 function Force-PrinterOnline {
     Write-Log "Forcing Printer Online status..." -Type "INFO"
     $pname = Read-Host "  [?] Input exact Printer Name (e.g., EPSON L120 Series)"
     if ($pname) {
+        $pname = $pname.Trim()
         try {
-            $safeName = $pname -replace "'", "''"
-            $prn = Get-CimInstance Win32_Printer -Filter "Name='$safeName'" -ErrorAction Stop
+            $prn = Get-CimInstance Win32_Printer -ErrorAction Stop | Where-Object { $_.Name -eq $pname } | Select-Object -First 1
             if ($prn) {
                 $prn.WorkOffline = $false
                 Set-CimInstance -InputObject $prn -ErrorAction Stop
@@ -2057,6 +2389,7 @@ function Rollback-Registry {
                 if ($entry.RegPath -like "HKLM:\SOFTWARE\Policies\*" -and (Test-Path $entry.RegPath)) {
                     Remove-Item -Path $entry.RegPath -Recurse -Force -ErrorAction SilentlyContinue
                 }
+                $global:LASTEXITCODE = 0
                 & reg.exe import "$filePath" > $null 2>&1
                 if ($global:LASTEXITCODE -eq 0) {
                     $restoreCount++
@@ -2098,22 +2431,25 @@ function Rollback-Registry {
 }
 
 function Disable-IPv6 {
-    Write-Log "Disabling IPv6 Stack..." -Type "INFO"
+    Write-Log "Preferring IPv4 over IPv6 (KB929852 DisabledComponents = 0x20)..." -Type "INFO"
     try {
         $tcp6Path = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters"
         if (-not (Test-Path $tcp6Path)) { New-Item -Path $tcp6Path -Force | Out-Null }
-        Set-SafeReg -Path $tcp6Path -Name DisabledComponents -Value 0xffffffff -Type DWord -Force -ErrorAction Stop
-        Write-Log "IPv6 disabled via registry change." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] IPv6 disabled to prevent routing conflicts. System reboot required." -ForegroundColor Green
+        Set-SafeReg -Path $tcp6Path -Name DisabledComponents -Value 0x20 -Type DWord -Force -ErrorAction Stop
+        Write-Log "IPv4 prioritized over IPv6 via registry change (DisabledComponents=0x20)." -Type "SUCCESS" -NoConsole
+        Write-Host "  [+] IPv4 prioritized over IPv6 (DisabledComponents=0x20, preserves core Windows loopback). Reboot recommended." -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to disable IPv6: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log "Failed to configure IPv6 preference: $($_.Exception.Message)" -Type "ERROR"
     }
 }
 
 function Generate-HtmlLog {
     Write-Log "Generating HTML Diagnostic Report..." -Type "INFO"
-    $htmlFile = "$script:backupDir\Report.html"
+    if (-not (Test-Path $script:backupDir)) {
+        New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null
+    }
+    $htmlFile = Join-Path $script:backupDir "Report.html"
     $rawLog = Get-Content $script:logFile -Raw -ErrorAction SilentlyContinue
     $encodedLog = [System.Net.WebUtility]::HtmlEncode($rawLog)
     $htmlContent = @"
@@ -2148,28 +2484,26 @@ function Test-Connectivity {
         return
     }
     $ip = $ip.Trim()
-    if (Test-Connection $ip -Count 1 -Quiet) {
+    $pingOk = Test-Connection $ip -Count 1 -Quiet
+    if ($pingOk) {
         Write-Host "  [+] PING SUCCESS: Host $ip is reachable." -ForegroundColor Green
-
-        $port445 = Test-NetConnection $ip -Port 445 -WarningAction SilentlyContinue
-        if ($port445.TcpTestSucceeded) { Write-Host "  [+] PORT 445 (SMB): OPEN" -ForegroundColor Green }
-        else { Write-Host "  [-] PORT 445 (SMB): CLOSED (FIREWALL BLOCKED)" -ForegroundColor Red }
-
-        $port135 = Test-NetConnection $ip -Port 135 -WarningAction SilentlyContinue
-        if ($port135.TcpTestSucceeded) { Write-Host "  [+] PORT 135 (RPC): OPEN" -ForegroundColor Green }
-        else { Write-Host "  [-] PORT 135 (RPC): CLOSED (FIREWALL BLOCKED)" -ForegroundColor Red }
-    }
-    else {
+    } else {
         Write-Host "  [-] PING FAILED: Target Host unreachable or explicitly blocking ICMP." -ForegroundColor Red
-        Write-Host "  [*] Checking TCP ports 445 and 135 anyway..." -ForegroundColor Cyan
+        Write-Host "  [*] Checking TCP ports 445 and 135 anyway (2s timeout)..." -ForegroundColor Cyan
+    }
 
-        $port445 = Test-NetConnection $ip -Port 445 -WarningAction SilentlyContinue
-        if ($port445.TcpTestSucceeded) { Write-Host "  [+] PORT 445 (SMB): OPEN (Ping was blocked but host is alive)" -ForegroundColor Green }
-        else { Write-Host "  [-] PORT 445 (SMB): CLOSED" -ForegroundColor Red }
+    $port445 = Test-TargetPortFast -ComputerName $ip -Port 445 -TimeoutMs 2000
+    if ($port445) {
+        Write-Host $(if ($pingOk) { "  [+] PORT 445 (SMB): OPEN" } else { "  [+] PORT 445 (SMB): OPEN (Ping was blocked but host is alive)" }) -ForegroundColor Green
+    } else {
+        Write-Host "  [-] PORT 445 (SMB): CLOSED (FIREWALL BLOCKED OR HOST OFFLINE)" -ForegroundColor Red
+    }
 
-        $port135 = Test-NetConnection $ip -Port 135 -WarningAction SilentlyContinue
-        if ($port135.TcpTestSucceeded) { Write-Host "  [+] PORT 135 (RPC): OPEN (Ping was blocked but host is alive)" -ForegroundColor Green }
-        else { Write-Host "  [-] PORT 135 (RPC): CLOSED" -ForegroundColor Red }
+    $port135 = Test-TargetPortFast -ComputerName $ip -Port 135 -TimeoutMs 2000
+    if ($port135) {
+        Write-Host $(if ($pingOk) { "  [+] PORT 135 (RPC): OPEN" } else { "  [+] PORT 135 (RPC): OPEN (Ping was blocked but host is alive)" }) -ForegroundColor Green
+    } else {
+        Write-Host "  [-] PORT 135 (RPC): CLOSED (FIREWALL BLOCKED OR HOST OFFLINE)" -ForegroundColor Red
     }
 }
 
@@ -2200,19 +2534,23 @@ function Test-TargetPortFast {
         [int]$Port = 445,
         [int]$TimeoutMs = 1000
     )
+    $tcp = $null
     try {
         $tcp = New-Object System.Net.Sockets.TcpClient
         $async = $tcp.BeginConnect($ComputerName, $Port, $null, $null)
         $wait = $async.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
         if ($wait) {
             $tcp.EndConnect($async)
-            $tcp.Close()
             return $true
         }
-        $tcp.Close()
         return $false
     } catch {
         return $false
+    } finally {
+        if ($null -ne $tcp) {
+            try { $tcp.Close() } catch {}
+            try { $tcp.Dispose() } catch {}
+        }
     }
 }
 
@@ -2278,24 +2616,14 @@ function Find-RemoteSharedPrinters {
         }
     }
 
-    # SMB Port 445: Run net.exe view with hard process timeout
+    # SMB Port 445: Run net.exe view with async stdout reading & hard process timeout
     if ($smbAlive) {
         try {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = "net.exe"
-            $psi.Arguments = "view \\$cleanHost"
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-
-            $proc = [System.Diagnostics.Process]::Start($psi)
-            $finished = $proc.WaitForExit($TimeoutMs)
-            if ($finished) {
-                $out = $proc.StandardOutput.ReadToEnd()
-                $lines = $out -split "`r?`n"
+            $viewRes = Invoke-TimedNativeCommand -FilePath "net.exe" -Arguments "view \\$cleanHost" -TimeoutMs $TimeoutMs
+            if (-not $viewRes.TimedOut -and $viewRes.StdOut) {
+                $lines = $viewRes.StdOut -split "`r?`n"
                 foreach ($line in $lines) {
-                    if ($line -match '^\s*([^\s]+)\s+Print\b(.*)$') {
+                    if ($line -match '^\s*(.+?)\s{2,}Print\b(.*)$') {
                         $sName = $Matches[1].Trim()
                         $comment = $Matches[2].Trim()
                         $results += [PSCustomObject]@{
@@ -2308,8 +2636,6 @@ function Find-RemoteSharedPrinters {
                         }
                     }
                 }
-            } else {
-                try { $proc.Kill() } catch {}
             }
         } catch {}
     }
@@ -2380,8 +2706,8 @@ function Invoke-PortMappingDirect {
 
     if ($mapped) {
         Write-Host $(if ($isEN) { "  [*] Restarting Print Spooler to finalize new port..." } else { "  [*] Memulai ulang Print Spooler untuk mengaktifkan port..." }) -ForegroundColor Cyan
-        Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-        Start-Sleep -Milliseconds 800
+        [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
+        Start-Sleep -Milliseconds 600
 
         # Auto-copy UNC path to clipboard
         $copied = Copy-ToClipboard -Text $cleanUNC
@@ -2454,7 +2780,7 @@ function Select-RemotePrinterInteractive {
     if ($mode -eq '2') {
         Write-Host ""
         Write-Host $(if ($isEN) { "  [*] Discovering active neighbor hosts on local subnet..." } else { "  [*] Mendeteksi komputer aktif di jaringan lokal..." }) -ForegroundColor Cyan
-        $activeHosts = Get-LANActiveHosts
+        $activeHosts = @(Get-LANActiveHosts)
         if (-not $activeHosts -or $activeHosts.Count -eq 0) {
             Write-Host $(if ($isEN) { "  [-] No active neighbors found in ARP cache. Please enter IP manually." } else { "  [-] Tidak ada komputer tetangga terdeteksi di cache. Silakan masukkan IP manual." }) -ForegroundColor Yellow
             $targetHost = Read-Host $(if ($isEN) { "  [?] Target IP/Hostname" } else { "  [?] IP/Hostname Target" })
@@ -2494,7 +2820,7 @@ function Select-RemotePrinterInteractive {
         return $null
     }
 
-    $printers = $scanResult.Printers
+    $printers = @($scanResult.Printers)
     if (-not $printers -or $printers.Count -eq 0) {
         Write-Host $(if ($isEN) { "  [+] Host '$cleanHost' is ONLINE, but NO shared printers were detected." } else { "  [+] Komputer '$cleanHost' ONLINE, namun TIDAK ADA printer yang sedang dibagikan." }) -ForegroundColor Yellow
         Write-Host $(if ($isEN) { "  [!] Ensure 'Share this printer' is enabled in Printer Properties on $cleanHost." } else { "  [!] Pastikan opsi 'Share this printer' sudah dicentang di Komputer $cleanHost." }) -ForegroundColor Yellow
@@ -2575,26 +2901,30 @@ function Remote-SpoolerReset {
     $target = Read-Host "  [?] Target hostname or IP (e.g., 192.168.1.10)"
     if (-not $target) { Write-Host "  [-] Cancelled - empty input." -ForegroundColor Red; return }
 
+    $target = $target.Trim().TrimStart('\')
     Write-Log "Remote Spooler Reset targeting: $target" -Type "INFO"
     try {
-        Write-Host "  [*] Pinging $target..." -ForegroundColor Cyan
-        if (-not (Test-Connection $target -Count 1 -Quiet)) {
-            Write-Host "  [-] Host unreachable. Check network and firewall." -ForegroundColor Red
+        Write-Host "  [*] Checking reachability of $target..." -ForegroundColor Cyan
+        $reachable = (Test-Connection $target -Count 1 -Quiet) -or
+            (Test-TargetPortFast -ComputerName $target -Port 445 -TimeoutMs 2000) -or
+            (Test-TargetPortFast -ComputerName $target -Port 135 -TimeoutMs 2000)
+        if (-not $reachable) {
+            Write-Host "  [-] Host unreachable (ICMP and TCP 445/135 closed). Check network and firewall." -ForegroundColor Red
             Write-Log "Remote-SpoolerReset: $target unreachable." -Type "ERROR"
             return
         }
         Write-Host "  [+] Host reachable." -ForegroundColor Green
 
         Write-Host "  [*] Stopping Spooler on $target..." -ForegroundColor Cyan
-        $null = & sc.exe \\$target stop spooler 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "\\$target stop spooler" -TimeoutMs 15000)
         Start-Sleep -Seconds 3
 
         Write-Host "  [*] Starting Spooler on $target..." -ForegroundColor Cyan
-        $null = & sc.exe \\$target start spooler 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "\\$target start spooler" -TimeoutMs 15000)
         Start-Sleep -Seconds 2
 
-        $queryResult = & sc.exe \\$target query spooler 2>&1
-        if ($queryResult -match 'RUNNING') {
+        $qRes = Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "\\$target query spooler" -TimeoutMs 10000
+        if (-not $qRes.TimedOut -and $qRes.StdOut -match 'RUNNING') {
             Write-Log "Remote Spooler on $target restarted successfully." -Type "SUCCESS" -NoConsole
             Write-Host "  [+] Print Spooler on $target is now RUNNING." -ForegroundColor Green
         } else {
@@ -2610,7 +2940,10 @@ function Remote-SpoolerReset {
 
 function Log-Manager {
     Write-Log "Launching Log Manager via Notepad..." -Type "INFO"
-    notepad $script:logFile
+    if (-not (Test-Path $script:logFile)) {
+        try { New-Item -ItemType File -Path $script:logFile -Force | Out-Null } catch {}
+    }
+    Start-Process notepad.exe -ArgumentList "`"$script:logFile`""
 }
 
 function Print-Migration {
@@ -2657,11 +2990,12 @@ function Uninstall-Printer {
 }
 
 function Fix-SMBSigning {
-    Write-Log "Disabling SMB Signing enforcement & Mutual Auth..." -Type "INFO" -NoConsole
+    Write-Log "Disabling SMB Signing enforcement (Client & Server)..." -Type "INFO" -NoConsole
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name EnableSecuritySignature -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name RequireSecuritySignature -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireMutualAuthentication -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name EnableSecuritySignature -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
 
         $polLanman = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation"
         if (-not (Test-Path $polLanman)) { New-Item -Path $polLanman -Force | Out-Null }
@@ -2768,11 +3102,11 @@ function Fix-LSAProtection {
 function Fix-SAC {
     Write-Log "Bypassing Smart App Control (SAC) for print driver injection..." -Type "INFO" -NoConsole
     try {
-        $ciConfig = "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"
-        if (-not (Test-Path $ciConfig)) { New-Item -Path $ciConfig -Force | Out-Null }
-        Set-SafeReg -Path $ciConfig -Name "VerifiedAndReputablePolicyState" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-        Write-Log "SAC active bypass deployed." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Smart App Control bypassed." -ForegroundColor Green
+        $ciPolicy = "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy"
+        if (-not (Test-Path $ciPolicy)) { New-Item -Path $ciPolicy -Force | Out-Null }
+        Set-SafeReg -Path $ciPolicy -Name "VerifiedAndReputablePolicyState" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+        Write-Log "SAC policy updated under Control\CI\Policy." -Type "SUCCESS" -NoConsole
+        Write-Host "  [+] Smart App Control policy aligned." -ForegroundColor Green
     }
     catch {
         Write-Log "Fix-SAC failed: $($_.Exception.Message)" -Type "WARNING"
@@ -2783,11 +3117,13 @@ function Fix-SAC {
 function Fix-IPPSharing {
     Write-Log "Enabling Internet Printing Protocol (IPP & Mopria)..." -Type "INFO" -NoConsole
     try {
-        if ((Get-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-Features" -ErrorAction SilentlyContinue)) {
-            Enable-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-Features" -NoRestart -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null | Out-Null
-            Enable-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-InternetPrinting-Client" -NoRestart -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null | Out-Null
-            Write-Log "IPP Foundation successfully enabled." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] Windows Feature: Internet Printing Client activated." -ForegroundColor Green
+        $st1 = Invoke-SafeEnableOptionalFeature -FeatureName "Printing-Foundation-Features" -TimeoutMs 30000
+        $st2 = Invoke-SafeEnableOptionalFeature -FeatureName "Printing-Foundation-InternetPrinting-Client" -TimeoutMs 30000
+        if ($st1 -in @("Enabled","AlreadyEnabled") -or $st2 -in @("Enabled","AlreadyEnabled")) {
+            Write-Log "IPP Foundation verified ($st1 / $st2)." -Type "SUCCESS" -NoConsole
+            Write-Host "  [+] Windows Feature: Internet Printing Client verified/activated." -ForegroundColor Green
+        } elseif ($st1 -eq "DeferredBusy" -or $st2 -eq "DeferredBusy") {
+            Write-Host "  [i] IPP optional feature skipped while Windows Update (TiWorker) is active." -ForegroundColor Gray
         }
     }
     catch {
@@ -2942,8 +3278,10 @@ function Fix-Network0x00000040 {
         Set-SafeReg -Path $lanManProv -Name Name -Value "win32spl.dll" -Type String -Force -ErrorAction SilentlyContinue
 
         # Non-destructive user-mode cache purge without stopping kernel redirector services
-        try { & net.exe use * /delete /y > $null 2>&1 } catch {}
-        $LASTEXITCODE = 0; & nbtstat.exe -R > $null 2>&1
+        if (-not $script:DeferSpoolerRestart) {
+            [void](Invoke-TimedNativeCommand -FilePath "net.exe" -Arguments "use * /delete /y" -TimeoutMs 10000)
+            [void](Invoke-TimedNativeCommand -FilePath "nbtstat.exe" -Arguments "-R" -TimeoutMs 10000)
+        }
 
         # Enforce NetBIOS over TCP/IP (NetbiosOptions = 1) across active network adapters
         try {
@@ -2961,16 +3299,24 @@ function Fix-Network0x00000040 {
             Write-Log "NetBIOS over TCP/IP enforced (NetbiosOptions=1)." -Type "SUCCESS" -NoConsole
         } catch {}
 
-        # Disable NIC & USB Power Saving (prevents overnight sleep / dropped printer link states)
+        # Disable NIC & USB Power Saving ONLY if not already Disabled (prevents unnecessary NIC link drops / RDP freezes)
         try {
             Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
-                Set-NetAdapterAdvancedProperty -Name $_.Name -DisplayName "Energy Efficient Ethernet" -DisplayValue "Disabled" -ErrorAction SilentlyContinue
-                Set-NetAdapterAdvancedProperty -Name $_.Name -DisplayName "Green Ethernet" -DisplayValue "Disabled" -ErrorAction SilentlyContinue
-                Set-NetAdapterPowerManagement -Name $_.Name -AllowComputerToTurnOffDevice Disabled -ErrorAction SilentlyContinue
+                $nicName = $_.Name
+                foreach ($propName in @("Energy Efficient Ethernet", "Green Ethernet")) {
+                    $curAdv = Get-NetAdapterAdvancedProperty -Name $nicName -DisplayName $propName -ErrorAction SilentlyContinue
+                    if ($curAdv -and $curAdv.DisplayValue -ne "Disabled") {
+                        Set-NetAdapterAdvancedProperty -Name $nicName -DisplayName $propName -DisplayValue "Disabled" -ErrorAction SilentlyContinue
+                    }
+                }
+                $curPm = Get-NetAdapterPowerManagement -Name $nicName -ErrorAction SilentlyContinue
+                if ($curPm -and $curPm.AllowComputerToTurnOffDevice -ne "Disabled") {
+                    Set-NetAdapterPowerManagement -Name $nicName -AllowComputerToTurnOffDevice Disabled -ErrorAction SilentlyContinue
+                }
             }
-            & powercfg.exe /SETACVALUEINDEX SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 > $null 2>&1
-            & powercfg.exe /SETDCVALUEINDEX SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 > $null 2>&1
-            & powercfg.exe /SETACTIVE SCHEME_CURRENT > $null 2>&1
+            [void](Invoke-TimedNativeCommand -FilePath "powercfg.exe" -Arguments "/SETACVALUEINDEX SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0" -TimeoutMs 8000)
+            [void](Invoke-TimedNativeCommand -FilePath "powercfg.exe" -Arguments "/SETDCVALUEINDEX SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0" -TimeoutMs 8000)
+            [void](Invoke-TimedNativeCommand -FilePath "powercfg.exe" -Arguments "/SETACTIVE SCHEME_CURRENT" -TimeoutMs 8000)
             $usbPath = "HKLM:\SYSTEM\CurrentControlSet\Services\USB"
             if (-not (Test-Path $usbPath)) { New-Item -Path $usbPath -Force | Out-Null }
             Set-SafeReg -Path $usbPath -Name DisableSelectiveSuspend -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
@@ -2986,11 +3332,13 @@ function Fix-Network0x00000040 {
 }
 
 function Fix-DriverCopy0x00000002 {
-    Write-Log "Fixing Error 0x00000002 (Driver CopyFilesPolicy)..." -Type "INFO" -NoConsole
+    Write-Log "Fixing Error 0x00000002 (Policies\Printers\CopyFilesPolicy = 2)..." -Type "INFO" -NoConsole
     try {
-        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name CopyFilesPolicy -Value 1 -Type DWord -Force -ErrorAction Stop
-        Write-Log "CopyFilesPolicy activated." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] CopyFilesPolicy allowed so OS can ingest missing drivers from Host." -ForegroundColor Green
+        $polPrinters = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
+        if (-not (Test-Path $polPrinters)) { New-Item -Path $polPrinters -Force | Out-Null }
+        Set-SafeReg -Path $polPrinters -Name CopyFilesPolicy -Value 2 -Type DWord -Force -ErrorAction Stop
+        Write-Log "CopyFilesPolicy set to 2 (Allow all queue-specific files)." -Type "SUCCESS" -NoConsole
+        Write-Host "  [+] CopyFilesPolicy allowed (2) so clients can ingest queue-specific drivers from Host." -ForegroundColor Green
     }
     catch {
         Write-Log "Failed to fix 0x00000002: $($_.Exception.Message)" -Type "ERROR"
@@ -3002,10 +3350,12 @@ function Fix-RpcBitness0x0000007e {
     try {
         $rpcPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"
         if (-not (Test-Path $rpcPath)) { New-Item -Path $rpcPath -Force | Out-Null }
-        Set-SafeReg -Path $rpcPath -Name RpcAuthenticationLevel -Value 0 -Type DWord -Force -ErrorAction Stop
+        Set-SafeReg -Path $rpcPath -Name RpcAuthentication -Value 0 -Type DWord -Force -ErrorAction Stop
 
         # Ensure CopyFilesPolicy is allowed so drivers can be ingested
-        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name CopyFilesPolicy -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+        $polPrinters = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
+        if (-not (Test-Path $polPrinters)) { New-Item -Path $polPrinters -Force | Out-Null }
+        Set-SafeReg -Path $polPrinters -Name CopyFilesPolicy -Value 2 -Type DWord -Force -ErrorAction SilentlyContinue
 
         # Fix missing mscms.dll in spool driver folders (resolves classic 0x0000007e ERROR_MOD_NOT_FOUND)
         $sysMscms = "$env:SystemRoot\System32\mscms.dll"
@@ -3051,8 +3401,8 @@ function Manage-WPP {
     if ($opt -eq '1') {
         try {
             Write-Log "Enabling WPP Mode..." -Type "INFO"
-            Set-SafeReg -Path $wppPath -Name Enabled -Value 1 -Type DWord -Force -ErrorAction Stop
-            Write-Host "  [+] WPP Enabled." -ForegroundColor Yellow
+            Set-SafeReg -Path $wppPath -Name WindowsProtectedPrintMode -Value 1 -Type DWord -Force -ErrorAction Stop
+            Write-Host "  [+] WPP Enabled (WindowsProtectedPrintMode = 1)." -ForegroundColor Yellow
         } catch {
             Write-Log "Failed to enable WPP: $($_.Exception.Message)" -Type "ERROR"
         }
@@ -3060,8 +3410,9 @@ function Manage-WPP {
     if ($opt -eq '2') {
         try {
             Write-Log "Disabling WPP Mode..." -Type "INFO"
-            Set-SafeReg -Path $wppPath -Name Enabled -Value 0 -Type DWord -Force -ErrorAction Stop
-            Write-Host "  [+] WPP Successfully Disabled (Compatibility Mode)." -ForegroundColor Green
+            Set-SafeReg -Path $wppPath -Name WindowsProtectedPrintMode -Value 0 -Type DWord -Force -ErrorAction Stop
+            Remove-SafeReg -Path $wppPath -Name WindowsProtectedPrintGroupPolicyState
+            Write-Host "  [+] WPP Successfully Disabled (WindowsProtectedPrintMode = 0)." -ForegroundColor Green
         } catch {
             Write-Log "Failed to disable WPP: $($_.Exception.Message)" -Type "ERROR"
         }
@@ -3110,8 +3461,7 @@ function Manage-DefaultPrinter {
     if ($prn -and -not [string]::IsNullOrWhiteSpace($prn)) {
         $prn = $prn.Trim()
         try {
-            $safeName = $prn -replace "'", "''"
-            $wmi = Get-CimInstance Win32_Printer -Filter "Name='$safeName'" -ErrorAction Stop
+            $wmi = Get-CimInstance Win32_Printer -ErrorAction Stop | Where-Object { $_.Name -eq $prn } | Select-Object -First 1
             if ($wmi) {
                 Invoke-CimMethod -InputObject $wmi -MethodName SetDefaultPrinter | Out-Null
                 Write-Log "Default forcefully set to $prn" -Type "SUCCESS" -NoConsole
@@ -3182,7 +3532,11 @@ function Fix-RDPPrinter {
         $tsPath = "HKLM:\Software\Policies\Microsoft\Windows NT\Terminal Services"
         if (-not (Test-Path $tsPath)) { New-Item -Path $tsPath -Force | Out-Null }
         Set-SafeReg -Path $tsPath -Name fDisableCpm -Value 0 -Type DWord -Force -ErrorAction Stop
-        Set-SafeReg -Path $tsPath -Name fEnablePrintRDR -Value 1 -Type DWord -Force -ErrorAction Stop
+
+        $rdpWds = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd"
+        if (Test-Path $rdpWds) {
+            Set-SafeReg -Path $rdpWds -Name fEnablePrintRDR -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+        }
         Write-Log "RDP Redirection activated." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Local printers are now visible during Remote Desktop (RDP) sessions." -ForegroundColor Green
     }
@@ -3208,21 +3562,21 @@ function Fix-HyperVConflict {
 
 function Manage-LPR {
     Write-Log "Installing legacy LPR/LPD protocols..." -Type "INFO" -NoConsole
-    try {
-        Enable-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-LPRPortMonitor" -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue 3>$null | Out-Null
-        Write-Log "LPR Port Monitor Installed." -Type "SUCCESS" -NoConsole
-    } catch {
-        Write-Log "Failed to Install LPR Port Monitor: $($_.Exception.Message)" -Type "WARNING"
+    $stLpr = Invoke-SafeEnableOptionalFeature -FeatureName "Printing-Foundation-LPRPortMonitor" -TimeoutMs 30000
+    if ($stLpr -in @("Enabled","AlreadyEnabled")) {
+        Write-Log "LPR Port Monitor verified ($stLpr)." -Type "SUCCESS" -NoConsole
+    } else {
+        Write-Log "LPR Port Monitor status: $stLpr" -Type "INFO" -NoConsole
     }
 
-    try {
-        Enable-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-LPDPrintService" -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue 3>$null | Out-Null
-        Write-Log "LPD Print Service Installed." -Type "SUCCESS" -NoConsole
-    } catch {
-        Write-Log "Failed to Install LPD Service: $($_.Exception.Message) (Potentially deprecated in latest Win 11 builds)" -Type "WARNING"
+    $stLpd = Invoke-SafeEnableOptionalFeature -FeatureName "Printing-Foundation-LPDPrintService" -TimeoutMs 30000
+    if ($stLpd -in @("Enabled","AlreadyEnabled")) {
+        Write-Log "LPD Print Service verified ($stLpd)." -Type "SUCCESS" -NoConsole
+    } else {
+        Write-Log "LPD Print Service status: $stLpd (May be deprecated in latest Win 11 builds)" -Type "INFO" -NoConsole
     }
 
-    Write-Host "  [+] LPR/LPD installation complete. If failed, this feature may be deprecated in your Windows version." -ForegroundColor Green
+    Write-Host "  [+] LPR/LPD check/installation complete ($stLpr / $stLpd)." -ForegroundColor Green
 }
 
 function Fix-PrintToPDF {
@@ -3260,9 +3614,14 @@ function Manage-BITS {
             if ($bitsSvc.StartType -eq "Disabled") {
                 Set-Service -Name BITS -StartupType Manual -ErrorAction SilentlyContinue
             }
-            Restart-Service BITS -Force -ErrorAction Stop -WarningAction SilentlyContinue 3>$null
-            Write-Log "Background Intelligent Transfer Service (BITS) restarted." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] BITS service restarted." -ForegroundColor Green
+            $restarted = Invoke-SafeServiceRestart -ServiceName "BITS" -TimeoutSeconds 10
+            if ($restarted) {
+                Write-Log "Background Intelligent Transfer Service (BITS) restarted." -Type "SUCCESS" -NoConsole
+                Write-Host "  [+] BITS service restarted." -ForegroundColor Green
+            } else {
+                Write-Log "BITS service restart timed out or deferred." -Type "INFO" -NoConsole
+                Write-Host "  [i] BITS service status checked (managed by Windows Update)." -ForegroundColor Gray
+            }
         } else {
             Write-Log "BITS service not present on this system." -Type "INFO" -NoConsole
         }
@@ -3276,21 +3635,31 @@ function Manage-BITS {
 function Create-RestorePoint {
     $isEN = ($script:lang -eq "EN")
     Write-Log "Generating System Restore Point..." -Type "INFO"
-    Write-Host $(if ($isEN) { "  [*] Invoking System Protection (Please stand by)..." } else { "  [*] Mengaktifkan Perlindungan Sistem Windows (Mohon tunggu)..." }) -ForegroundColor Cyan
+    Write-Host $(if ($isEN) { "  [*] Invoking System Protection (30s timeout guard)..." } else { "  [*] Mengaktifkan Perlindungan Sistem Windows (batas waktu 30 detik)..." }) -ForegroundColor Cyan
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return }
     try {
-        Enable-ComputerRestore -Drive "C:\" -ErrorAction SilentlyContinue
+        $sysDrive = "$env:SystemDrive\"
+        $vssSvc = Get-Service -Name VSS -ErrorAction SilentlyContinue
+        if ($vssSvc -and $vssSvc.StartType -eq 'Disabled') {
+            Write-Log "System Restore skipped: VSS service is disabled." -Type "INFO" -NoConsole
+            Write-Host $(if ($isEN) { "  [i] System Restore skipped (VSS service is disabled)." } else { "  [i] Titik pemulihan dilewati (layanan VSS dinonaktifkan)." }) -ForegroundColor Gray
+            return
+        }
         $srKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore"
         if (Test-Path $srKey) {
             Set-SafeReg -Path $srKey -Name "SystemRestorePointCreationFrequency" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
         }
-        $warnMsg = $null
-        Checkpoint-Computer -Description "WinPrinterSharingFix-SafetyBackup" -RestorePointType "MODIFY_SETTINGS" -WarningVariable warnMsg -ErrorAction Stop
-        if ($warnMsg) {
-            Write-Log "System Restore note: $($warnMsg[0])" -Type "INFO"
-            Write-Host $(if ($isEN) { "  [i] Existing Windows Restore Point within 24 hours preserved." } else { "  [i] Titik pemulihan Windows dalam 24 jam terakhir dipertahankan." }) -ForegroundColor Cyan
-        } else {
+        $psCmd = "Enable-ComputerRestore -Drive '$sysDrive' -ErrorAction SilentlyContinue; Checkpoint-Computer -Description 'WinPrinterSharingFix-SafetyBackup' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop"
+        $res = Invoke-TimedNativeCommand -FilePath "powershell.exe" -Arguments "-NoProfile -ExecutionPolicy Bypass -Command `"$psCmd`"" -TimeoutMs 30000
+        if ($res.TimedOut) {
+            Write-Log "System Restore Point timed out after 30s and was aborted cleanly." -Type "WARNING" -NoConsole
+            Write-Host $(if ($isEN) { "  [i] System Restore timed out (30s) - skipped to avoid freezing." } else { "  [i] Pembuatan Restore Point melewati 30 detik - dilewati agar tidak hang." }) -ForegroundColor Yellow
+        } elseif ($res.ExitCode -eq 0) {
             Write-Log "System Restore Point generated successfully." -Type "SUCCESS" -NoConsole
             Write-Host $(if ($isEN) { "  [+] Windows Restore Point established successfully." } else { "  [+] Titik Pemulihan Sistem (Restore Point) berhasil dibuat." }) -ForegroundColor Green
+        } else {
+            Write-Log "System Restore note: $($res.StdErr.Trim())" -Type "INFO" -NoConsole
+            Write-Host $(if ($isEN) { "  [i] System Restore point skipped or managed by Windows Protection." } else { "  [i] Titik pemulihan sistem dilewati atau dikelola oleh Windows Protection." }) -ForegroundColor Gray
         }
     }
     catch {
@@ -3345,17 +3714,18 @@ function Fix-V4ClassDriver {
         $corruptedDirs = @()
         foreach ($v4Path in $v4Paths) {
             if (Test-Path $v4Path) {
-                $drivers = Get-ChildItem $v4Path -ErrorAction SilentlyContinue
+                $drivers = @(Get-ChildItem $v4Path -ErrorAction SilentlyContinue)
                 foreach ($drv in $drivers) {
-                    $props = Get-ItemProperty $drv.PSPath -ErrorAction SilentlyContinue
-                    if ($props.InfPath) {
-                        $driverDir = $props.DriverPath
-                        if ($driverDir) {
-                            $parentDir = Split-Path $driverDir -Parent
-                            $configDll = Join-Path $parentDir "PrintConfig.dll"
-                            if (-not (Test-Path $configDll)) {
+                    $props = Get-ItemProperty -LiteralPath $drv.PSPath -ErrorAction SilentlyContinue
+                    if ($props) {
+                        if ($props.InfPath -and (-not (Test-Path -LiteralPath $props.InfPath))) {
+                            $corrupted += $drv.PSChildName
+                            $corruptedDirs += (Split-Path $props.InfPath -Parent)
+                        } elseif ($props.ConfigFile -and ($props.ConfigFile -notlike "*\DriverStore\*")) {
+                            $cfgDir = Split-Path $props.ConfigFile -Parent
+                            if ($cfgDir -and (Test-Path -LiteralPath $cfgDir) -and (-not (Test-Path -LiteralPath $props.ConfigFile))) {
                                 $corrupted += $drv.PSChildName
-                                $corruptedDirs += $parentDir
+                                $corruptedDirs += $cfgDir
                             }
                         }
                     }
@@ -3373,9 +3743,10 @@ function Fix-V4ClassDriver {
                     Write-Host "  [+] Known-good PrintConfig.dll located at $($goodDll.FullName)" -ForegroundColor Green
                     Write-Log "PrintConfig.dll source located: $($goodDll.FullName)" -Type "SUCCESS" -NoConsole
 
-                    # Copy the known-good PrintConfig.dll to repair each corrupted directory
+                    # Copy the known-good PrintConfig.dll only into writable spool directories (never write into read-only DriverStore)
                     for ($i = 0; $i -lt $corrupted.Count; $i++) {
                         $destDir = $corruptedDirs[$i]
+                        if (-not $destDir -or $destDir -like "*\DriverStore\*" -or (-not (Test-Path -LiteralPath $destDir))) { continue }
                         $destFile = Join-Path $destDir "PrintConfig.dll"
                         try {
                             Copy-Item -Path $goodDll.FullName -Destination $destFile -Force -ErrorAction Stop
@@ -3388,7 +3759,7 @@ function Fix-V4ClassDriver {
                     }
                 }
             }
-            & pnputil /scan-devices > $null 2>&1
+            [void](Invoke-TimedNativeCommand -FilePath "pnputil.exe" -Arguments "/scan-devices" -TimeoutMs 15000)
             Write-Log "V4 driver scan complete. $($corrupted.Count) corrupted entries processed." -Type "WARNING"
         }
         else {
@@ -3407,8 +3778,8 @@ function Switch-DriverMode {
     Write-Host "  ======================================================================"
     Write-Log "Launching PCL/PostScript driver toggle..." -Type "INFO"
     try {
-        $printers = Get-Printer -ErrorAction Stop
-        if (-not $printers) { Write-Host "  [-] No printers installed." -ForegroundColor Red; return }
+        $printers = @(Get-Printer -ErrorAction Stop)
+        if ($printers.Count -eq 0) { Write-Host "  [-] No printers installed." -ForegroundColor Red; return }
         Write-Host ""
         $idx = 1
         foreach ($p in $printers) {
@@ -3420,18 +3791,18 @@ function Switch-DriverMode {
         try { $selIdx = [int]$sel - 1 } catch { Write-Host "  [-] Invalid input." -ForegroundColor Red; return }
         if ($selIdx -lt 0 -or $selIdx -ge $printers.Count) { Write-Host "  [-] Invalid selection." -ForegroundColor Red; return }
         $target = $printers[$selIdx]
-        $allDrivers = Get-PrinterDriver -ErrorAction SilentlyContinue
+        $allDrivers = @(Get-PrinterDriver -ErrorAction SilentlyContinue)
         $currentDriver = $target.DriverName
         Write-Host "`n  Current Driver: $currentDriver" -ForegroundColor Yellow
         if ($currentDriver -match 'PCL') {
-            $altDrivers = $allDrivers | Where-Object { $_.Name -match 'PS|PostScript' }
+            $altDrivers = @($allDrivers | Where-Object { $_.Name -match 'PS|PostScript' })
             Write-Host "  [*] Searching for PostScript alternatives..." -ForegroundColor Cyan
         }
         else {
-            $altDrivers = $allDrivers | Where-Object { $_.Name -match 'PCL' }
+            $altDrivers = @($allDrivers | Where-Object { $_.Name -match 'PCL' })
             Write-Host "  [*] Searching for PCL alternatives..." -ForegroundColor Cyan
         }
-        if ($altDrivers) {
+        if ($altDrivers.Count -gt 0) {
             $idx = 1
             foreach ($d in $altDrivers) { Write-Host "  [$idx] $($d.Name)" -ForegroundColor Green; $idx++ }
             $drvSel = Read-Host "  [?] Select replacement driver number (0 to cancel)"
@@ -3467,26 +3838,28 @@ function Manage-WindowsUpdate {
         '1' {
             Write-Log "Launching KB Update uninstaller..." -Type "INFO"
             try {
-                Write-Host "  [!] KNOWN PRINTER-BREAKING KBs (2025-2026):" -ForegroundColor Red
+                Write-Host "  [!] KNOWN PRINTER-AFFECTING KBs (2025-2026):" -ForegroundColor Red
                 Write-Host "      KB5065426 (Sep 2025) - Blocks print sharing (SID check)" -ForegroundColor Yellow
                 Write-Host "      KB5066835 (Oct 2025) - Major printer sharing breaker" -ForegroundColor Yellow
-                Write-Host "      KB5068661 (Nov 2025) - Breaks printer & network sharing" -ForegroundColor Yellow
+                Write-Host "      KB5068861 (Nov 2025) - Breaks printer & network sharing" -ForegroundColor Yellow
                 Write-Host "      KB5089549 (May 2026) - Cross-signed driver enforcement" -ForegroundColor Yellow
+                Write-Host "      Build 26100.9444+ (Sep 2026) - Win11 UNIDRV -> Win10 0x00000006/splwow64 (use Module 96)" -ForegroundColor Yellow
+                Write-Host "      [i] NOTE: Install KB5135566 (Dec 2026) if hitting Nov 2026 GDI zero-dimension Spooler crash." -ForegroundColor Cyan
 
                 Write-Host "  [*] Enumerating recent Windows Updates..." -ForegroundColor Cyan
                 $updates = Get-HotFix -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | Select-Object -First 20
                 if ($updates) { $updates | Format-Table HotFixID, Description, InstalledOn -AutoSize }
                 else { Write-Host "  [-] No hotfixes detected via Get-HotFix." -ForegroundColor Yellow }
 
-                $kb = Read-Host "`n  [?] Input KB number to uninstall (e.g., KB5034441, or blank to cancel)"
+                $kb = Read-Host "`n  [?] Input KB number to uninstall (e.g., KB5068861, or blank to cancel)"
                 if (-not $kb) { return }
                 $kb = $kb -replace '(?i)^KB', ''
 
                 $dismSuccess = $false
                 Write-Host "  [*] Attempting to uninstall KB$kb via DISM..." -ForegroundColor Cyan
-                $packages = & dism /online /get-packages 2>&1 | Select-String "Package_for_KB$kb"
+                $packages = @(& dism /online /get-packages 2>&1 | Select-String "Package_for_KB$kb")
 
-                if ($packages) {
+                if ($packages.Count -gt 0) {
                     $pkgName = ($packages[0].ToString() -split ':')[1].Trim()
                     $proc = Start-Process -FilePath "dism.exe" -ArgumentList "/online /remove-package /package-name:`"$pkgName`" /quiet /norestart" -Wait -PassThru -WindowStyle Hidden
 
@@ -3521,8 +3894,9 @@ function Manage-WindowsUpdate {
                 $wuPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate"
                 if (-not (Test-Path $wuPath)) { New-Item -Path $wuPath -Force | Out-Null }
 
-                $pauseStart = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
-                $pauseEnd = (Get-Date).AddDays(35).ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+                $utcNow = (Get-Date).ToUniversalTime()
+                $pauseStart = $utcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+                $pauseEnd = $utcNow.AddDays(35).ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
 
                 # Set GPO Policy registry overrides
                 Set-SafeReg -Path $wuPath -Name PauseQualityUpdatesStartTime -Value $pauseStart -Force -ErrorAction Stop
@@ -3733,12 +4107,12 @@ function Force-KillDriverProcess {
     if ($confirm -notmatch '^[yY]') { return }
     try {
         Write-Host "  [*] Stopping Print Spooler..." -ForegroundColor Cyan
-        Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-        Start-Sleep -Seconds 1
-        $targets = @("PrintIsolationHost", "printfilterpipelinesvc", "splwow64")
+        [void](Invoke-SafeSpoolerControl -Action Stop -ForceImmediate)
+        Start-Sleep -Milliseconds 500
+        $targets = @("PrintIsolationHost", "printfilterpipelinesvc", "splwow64", "E_SM*")
         foreach ($proc in $targets) {
-            $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
-            if ($running) {
+            $running = @(Get-Process -Name $proc -ErrorAction SilentlyContinue)
+            if ($running.Count -gt 0) {
                 $running | Stop-Process -Force -ErrorAction SilentlyContinue
                 Write-Host "  [+] Terminated: $proc (PID: $($running.Id -join ', '))" -ForegroundColor Green
             }
@@ -3746,8 +4120,8 @@ function Force-KillDriverProcess {
                 Write-Host "  [*] $proc not running." -ForegroundColor Cyan
             }
         }
-        Start-Sleep -Seconds 2
-        Start-Service spooler -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+        Start-Sleep -Seconds 1
+        [void](Invoke-SafeSpoolerControl -Action Start -ForceImmediate)
         Write-Log "Driver handles released. Spooler restarted." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] All driver handles released. You may now uninstall drivers." -ForegroundColor Green
     }
@@ -3760,8 +4134,8 @@ function Convert-WSDtoTCPIP {
     Write-Host "  ======================================================================"
     Write-Log "Scanning for WSD ports..." -Type "INFO"
     try {
-        $wsdPorts = Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "WSD-*" }
-        if (-not $wsdPorts) {
+        $wsdPorts = @(Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "WSD-*" })
+        if ($wsdPorts.Count -eq 0) {
             Write-Host "  [+] No WSD ports detected. All ports are stable." -ForegroundColor Green
             Write-Log "No WSD ports found." -Type "SUCCESS"
             return
@@ -3796,20 +4170,22 @@ function Reset-NetworkSockets {
     Write-Log "Performing selective network socket cleanup..." -Type "INFO"
     try {
         Write-Host "  [*] Scanning for stuck SMB/RPC connections..." -ForegroundColor Cyan
-        $stuck445 = & netstat -ano 2>&1 | Select-String ":445\s.*(ESTABLISHED|TIME_WAIT|CLOSE_WAIT)"
-        $stuck135 = & netstat -ano 2>&1 | Select-String ":135\s.*(ESTABLISHED|TIME_WAIT|CLOSE_WAIT)"
-        $totalStuck = 0
-        if ($stuck445) { $totalStuck += $stuck445.Count; Write-Host "  [!] Port 445 (SMB): $($stuck445.Count) stuck connections" -ForegroundColor Yellow }
-        if ($stuck135) { $totalStuck += $stuck135.Count; Write-Host "  [!] Port 135 (RPC): $($stuck135.Count) stuck connections" -ForegroundColor Yellow }
+        $nsRes = Invoke-TimedNativeCommand -FilePath "netstat.exe" -Arguments "-ano" -TimeoutMs 10000
+        $nsLines = if (-not $nsRes.TimedOut -and $nsRes.StdOut) { $nsRes.StdOut -split "`r?`n" } else { @() }
+        $stuck445 = @($nsLines | Select-String ":445\s.*(ESTABLISHED|TIME_WAIT|CLOSE_WAIT)")
+        $stuck135 = @($nsLines | Select-String ":135\s.*(ESTABLISHED|TIME_WAIT|CLOSE_WAIT)")
+        $totalStuck = $stuck445.Count + $stuck135.Count
+        if ($stuck445.Count -gt 0) { Write-Host "  [!] Port 445 (SMB): $($stuck445.Count) stuck connections" -ForegroundColor Yellow }
+        if ($stuck135.Count -gt 0) { Write-Host "  [!] Port 135 (RPC): $($stuck135.Count) stuck connections" -ForegroundColor Yellow }
         if ($totalStuck -eq 0) { Write-Host "  [+] No stuck connections detected." -ForegroundColor Green }
         Write-Host "  [*] Safely clearing user-mode SMB sessions & NetBIOS cache..." -ForegroundColor Cyan
-        try { & net.exe use * /delete /y > $null 2>&1 } catch {}
-        $LASTEXITCODE = 0; & nbtstat.exe -R > $null 2>&1
-        $LASTEXITCODE = 0; & nbtstat.exe -RR > $null 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "net.exe" -Arguments "use * /delete /y" -TimeoutMs 10000)
+        [void](Invoke-TimedNativeCommand -FilePath "nbtstat.exe" -Arguments "-R" -TimeoutMs 10000)
+        [void](Invoke-TimedNativeCommand -FilePath "nbtstat.exe" -Arguments "-RR" -TimeoutMs 10000)
         Clear-DnsClientCache -ErrorAction SilentlyContinue
-        $LASTEXITCODE = 0; & ipconfig.exe /flushdns > $null 2>&1
-        $LASTEXITCODE = 0; & ipconfig.exe /registerdns > $null 2>&1
-        $LASTEXITCODE = 0; & arp.exe -d * > $null 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "ipconfig.exe" -Arguments "/flushdns" -TimeoutMs 10000)
+        [void](Invoke-TimedNativeCommand -FilePath "ipconfig.exe" -Arguments "/registerdns" -TimeoutMs 10000)
+        [void](Invoke-TimedNativeCommand -FilePath "arp.exe" -Arguments "-d *" -TimeoutMs 8000)
         Write-Log "Network sockets selectively purged. $totalStuck connections cleared without service disruption." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Socket and session cleanup complete (Zero service restarts)." -ForegroundColor Green
     }
@@ -3835,8 +4211,8 @@ function Rescue-NetworkProfile {
         if (-not $publicFound) { Write-Host "  [+] All profiles are already Private/Domain. No action needed." -ForegroundColor Green }
         $deployWatchdog = Read-Host "`n  [?] Deploy Network Profile Watchdog (checks every 10 min)? (Y/N)"
         if ($deployWatchdog -match '^[yY]') {
-            $cmd = "powershell.exe -WindowStyle Hidden -Command \`"Get-NetConnectionProfile | Where-Object { `$_.NetworkCategory -eq 'Public' } | Set-NetConnectionProfile -NetworkCategory Private\`""
-            & schtasks.exe /create /tn "NetworkProfileWatchdog" /tr $cmd /sc minute /mo 10 /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
+            $cmd = "powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"Get-NetConnectionProfile -EA SilentlyContinue | Where-Object { `$_.NetworkCategory -eq 'Public' } | Set-NetConnectionProfile -NetworkCategory Private -EA SilentlyContinue`""
+            & schtasks.exe /create /tn "NetworkProfileWatchdog" /tr $cmd /sc minute /mo 10 /du 9999:59 /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
             if ($LASTEXITCODE -eq 0) {
                 # Configure task to run on battery power (disables 0x800710E0 error on laptops)
                 try {
@@ -3894,7 +4270,7 @@ function Remove-GhostUSBPrinters {
                     if (Test-Path $usbReg) {
                         if (-not $needsSpoolerRestart) {
                             Write-Host "  [*] Stopping Print Spooler to release USB port locks..." -ForegroundColor Cyan
-                            Stop-Service spooler -Force -ErrorAction SilentlyContinue
+                            [void](Invoke-SafeSpoolerControl -Action Stop -ForceImmediate)
                             $needsSpoolerRestart = $true
                         }
                         Remove-Item -Path $usbReg -Recurse -Force -ErrorAction SilentlyContinue
@@ -3909,7 +4285,7 @@ function Remove-GhostUSBPrinters {
             }
             if ($needsSpoolerRestart) {
                 Start-Sleep -Milliseconds 500
-                Start-Service spooler -ErrorAction SilentlyContinue
+                [void](Invoke-SafeSpoolerControl -Action Start -ForceImmediate)
                 Write-Host "  [+] Print Spooler restarted. Port configuration refreshed." -ForegroundColor Green
             }
             Write-Log "Ghost cleanup: $($ghosts.Count) printers, $($deadUSB.Count) ports processed." -Type "SUCCESS"
@@ -3925,21 +4301,19 @@ function Nuke-PrintQueue {
     Write-Host "  ======================================================================"
     try {
         Write-Host "  [*] Terminating Print Spooler and all child processes..." -ForegroundColor Cyan
-        Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
-        Get-Process -Name "PrintIsolationHost", "printfilterpipelinesvc", "splwow64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 1
+        [void](Invoke-SafeSpoolerControl -Action Stop -KillHelpers -ForceImmediate)
         $spoolDir = "$env:SystemRoot\System32\Spool\Printers"
         if (-not (Test-Path $spoolDir)) { New-Item -ItemType Directory -Path $spoolDir -Force | Out-Null }
-        $shdFiles = Get-ChildItem "$spoolDir\*.shd" -ErrorAction SilentlyContinue
-        $splFiles = Get-ChildItem "$spoolDir\*.spl" -ErrorAction SilentlyContinue
-        $totalFiles = 0
-        if ($shdFiles) { $totalFiles += $shdFiles.Count; Remove-Item "$spoolDir\*.shd" -Force -ErrorAction SilentlyContinue }
-        if ($splFiles) { $totalFiles += $splFiles.Count; Remove-Item "$spoolDir\*.spl" -Force -ErrorAction SilentlyContinue }
+        $shdFiles = @(Get-ChildItem "$spoolDir\*.shd" -ErrorAction SilentlyContinue)
+        $splFiles = @(Get-ChildItem "$spoolDir\*.spl" -ErrorAction SilentlyContinue)
+        $totalFiles = $shdFiles.Count + $splFiles.Count
+        if ($shdFiles.Count -gt 0) { Remove-Item "$spoolDir\*.shd" -Force -ErrorAction SilentlyContinue }
+        if ($splFiles.Count -gt 0) { Remove-Item "$spoolDir\*.spl" -Force -ErrorAction SilentlyContinue }
         Remove-Item "$spoolDir\*" -Force -Recurse -ErrorAction SilentlyContinue
         if (-not (Test-Path $spoolDir)) { New-Item -ItemType Directory -Path $spoolDir -Force | Out-Null }
-        Start-Sleep -Seconds 1
-        Start-Service spooler -ErrorAction Stop -WarningAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+        $started = Invoke-SafeSpoolerControl -Action Start -ForceImmediate
+        if (-not $started) { throw "Print Spooler failed to reach Running state." }
         Write-Log "Force Purge complete. $totalFiles corrupt spool files cleared." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Print Queue cleared. $totalFiles stale files purged. Spooler restarted." -ForegroundColor Green
     }
@@ -3954,11 +4328,9 @@ function Reset-SpoolerDependencyRegistry {
         if ($current) {
             Write-Host "  [*] Current dependencies: $($current -join ', ')" -ForegroundColor Yellow
         }
-        Set-SafeReg -Path $regPath -Name DependOnService -Value @("RPCSS","http") -Type MultiString -Force -ErrorAction Stop
-        Write-Log "Spooler DependOnService reset to factory defaults (RPCSS, http)." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Spooler dependencies reset to: RPCSS, http" -ForegroundColor Green
+        Reset-SpoolerDependency
         Write-Host "  [*] Restarting Spooler to apply..." -ForegroundColor Cyan
-        Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+        [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
     }
     catch { Write-Log "Dependency registry reset failed: $($_.Exception.Message)" -Type "ERROR" }
 }
@@ -4001,8 +4373,11 @@ function Inject-CrossUserCredentials {
             # For currently active user, inject directly without attempting to load locked NTUSER.DAT
             if ($currentUserSID -and $sid -eq $currentUserSID) {
                 try {
+                    $safeU = $usr -replace '"', '\"'
+                    $safeP = $pass -replace '"', '\"'
                     foreach ($tgt in $targets) {
-                        Start-Process -FilePath "cmdkey.exe" -ArgumentList "/add:$tgt", "/user:$usr", "/pass:`"$pass`"" -WindowStyle Hidden -Wait -PassThru | Out-Null
+                        $safeT = $tgt -replace '"', '\"'
+                        [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "`"/add:$safeT`" `"/user:$safeU`" `"/pass:$safeP`"" -TimeoutMs 8000)
                     }
                     $injected++
                     Write-Log "Injected credentials directly for current active user $userName." -Type "SUCCESS"
@@ -4022,16 +4397,25 @@ function Inject-CrossUserCredentials {
 
                 if ($alreadyMounted -or $loadedByScript) {
                     try {
-                        # Create self-deleting cmd script with credential commands for all targets
-                        $credScript = Join-Path $profilePath "PrinterCredFix.cmd"
-                        $credCommands = ($targets | ForEach-Object { "cmdkey.exe /add:`"$_`" /user:`"$usr`" /pass:`"$pass`"" }) -join "`r`n"
-                        $cmdContent = "@echo off`r`n$credCommands`r`ndel /f /q `"%~f0`""
-                        Set-Content -Path $credScript -Value $cmdContent -Encoding ASCII -Force -ErrorAction Stop
-                        # Inject RunOnce to execute the script (script self-deletes after running)
+                        # Create self-deleting UTF-8 PowerShell script (preserves $, %, &, |, ^, and Unicode in passwords)
+                        $credScript = Join-Path $profilePath "PrinterCredFix.ps1"
+                        $escUserPs = $usr -replace "'", "''"
+                        $escPassPs = $pass -replace "'", "''"
+                        $credCommands = ($targets | ForEach-Object {
+                            $escTgtPs = $_ -replace "'", "''"
+                            "& cmdkey.exe ('/add:' + '$escTgtPs') ('/user:' + '$escUserPs') ('/pass:' + '$escPassPs') > `$null 2>&1"
+                        }) -join "`r`n"
+                        $psContent = @(
+                            '$ErrorActionPreference = ''SilentlyContinue'''
+                            $credCommands
+                            'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue'
+                        ) -join "`r`n"
+                        Set-Content -LiteralPath $credScript -Value $psContent -Encoding UTF8 -Force -ErrorAction Stop
+                        # Inject RunOnce to execute the UTF-8 script (self-deletes after running)
                         $runOncePath = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\RunOnce"
                         if (-not (Test-Path $runOncePath)) { New-Item -Path $runOncePath -Force | Out-Null }
-                        Set-SafeReg -Path $runOncePath -Name "PrinterCredFix" -Value "`"$credScript`"" -Type String -Force -ErrorAction Stop
-                        Write-Log "Injected RunOnce credential command for $userName." -Type "SUCCESS"
+                        Set-SafeReg -Path $runOncePath -Name "PrinterCredFix" -Value "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$credScript`"" -Type String -Force -ErrorAction Stop
+                        Write-Log "Injected RunOnce credential script for $userName." -Type "SUCCESS"
                         $injected++
                     } catch {
                         Write-Log "Failed to write RunOnce registry for ${userName}: $($_.Exception.Message)" -Type "ERROR"
@@ -4062,22 +4446,16 @@ function Inject-CrossUserCredentials {
             }
         }
 
-        # Inject into SYSTEM vault via temporary script (avoids schtasks nested quote issues)
-        try {
-            if (-not (Test-Path $script:backupDir)) { New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null }
-            $sysBatch = Join-Path $script:backupDir "SysVaultInject.cmd"
-            $sysCmdLines = ($targets | ForEach-Object { "cmdkey.exe /add:`"$_`" /user:`"$usr`" /pass:`"$pass`"" }) -join "`r`n"
-            Set-Content -Path $sysBatch -Value "@echo off`r`n$sysCmdLines`r`ndel /f /q `"%~f0`"" -Encoding ASCII -Force -ErrorAction Stop
-
-            & schtasks.exe /create /tn "PrinterCredSystemInject" /tr "`"$sysBatch`"" /sc once /st "00:00" /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
-            & schtasks.exe /run /tn "PrinterCredSystemInject" > $null 2>&1
-            Start-Sleep -Seconds 2
-            & schtasks.exe /delete /tn "PrinterCredSystemInject" /f > $null 2>&1
-            if (Test-Path $sysBatch) { Remove-Item -Path $sysBatch -Force -ErrorAction SilentlyContinue }
+        # Inject into SYSTEM vault via UTF-8 PowerShell task helper
+        $secPass = New-Object System.Security.SecureString
+        if ($pass) { foreach ($ch in $pass.ToCharArray()) { $secPass.AppendChar($ch) } }
+        $secPass.MakeReadOnly()
+        $sysCred = New-Object System.Management.Automation.PSCredential($usr, $secPass)
+        if (Invoke-SystemVaultCmdKey -Targets $targets -Credential $sysCred) {
             Write-Log "Injected credentials into SYSTEM vault for: $($targets -join ', ')." -Type "SUCCESS"
             Write-Host "  [+] Credentials injected into SYSTEM vault (Print Spooler service context)." -ForegroundColor Green
-        } catch {
-            Write-Log "SYSTEM vault injection skipped/failed: $($_.Exception.Message)" -Type "WARNING"
+        } else {
+            Write-Log "SYSTEM vault injection skipped/failed." -Type "WARNING"
         }
 
         Write-Log "Credentials injected for $injected user profiles & SYSTEM vault." -Type "SUCCESS" -NoConsole
@@ -4107,7 +4485,17 @@ function Force-DefaultPrinterRegistry {
         try { $selIdx = [int]$sel - 1 } catch { Write-Host "  [-] Invalid input." -ForegroundColor Red; return }
         if ($selIdx -lt 0 -or $selIdx -ge $printers.Count) { Write-Host "  [-] Invalid selection." -ForegroundColor Red; return }
         $target = $printers[$selIdx]
-        $deviceStr = "$($target.Name),winspool,$($target.PortName):"
+        $devMapVal = $null
+        try {
+            $devProps = Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Devices" -Name $target.Name -ErrorAction SilentlyContinue
+            if ($devProps) { $devMapVal = $devProps.($target.Name) }
+        } catch {}
+        $deviceStr = if ($devMapVal) {
+            "$($target.Name),$devMapVal"
+        } else {
+            $cleanPort = if ($target.PortName -like "*:" -or $target.PortName -like "\\*") { $target.PortName } else { "$($target.PortName):" }
+            "$($target.Name),winspool,$cleanPort"
+        }
         Set-SafeReg -Path $regWin -Name Device -Value $deviceStr -Type String -Force -ErrorAction Stop
         Write-Log "Default printer forced via registry: $($target.Name)" -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Default printer set to: $($target.Name) (Registry bypass applied)." -ForegroundColor Green
@@ -4173,7 +4561,7 @@ function Fix-BrowserPrintSandbox {
         }
         & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.windows.printdialog_cw5n1h2txyewy" 2>&1 | Out-Null
         & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.microsoftedge_8wekyb3d8bbwe" 2>&1 | Out-Null
-        Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+        [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
         Write-Log "Browser print sandbox reset. $cleared browser cache(s) cleared." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Browser print sandbox reset complete. Restart your browser." -ForegroundColor Green
     }
@@ -4216,6 +4604,9 @@ function Detect-GPOIntervention {
 
         $recommendations = @{
             "ForceCSREMFDespooling" = 0
+            "CopyFilesPolicy" = 2
+            "PrintDriverIsolationExecutionPolicy" = 0
+            "RegisterSpoolerRemoteRpcEndPoint" = 1
             "RestrictDriverInstallationToAdministrators" = 0
             "InForest" = 0
             "TrustedServers" = 0
@@ -4225,17 +4616,14 @@ function Detect-GPOIntervention {
             "NoWarningNoElevationOnUpdate" = 1
             "UpdatePromptSettings" = 2
             "RpcUseNamedPipeProtocol" = 1
-            "RpcTcpEnable" = 1
             "RpcProtocols" = 7
-            "ForceSetup" = 1
             "RpcAuthentication" = 0
-            "RpcAuthenticationLevel" = 0
-            "RpcOverNamedPipes" = 1
             "ForceKerberosForRpc" = 0
-            "Enabled" = 0
+            "WindowsProtectedPrintMode" = 0
             "PackagePointAndPrintServerList" = 0
             "RequireSecuritySignature" = 0
             "EnableSecuritySignature" = 0
+            "AllowInsecureGuestAuth" = 1
         }
 
         $restrictionDetected = $false
@@ -4243,7 +4631,7 @@ function Detect-GPOIntervention {
         foreach ($entry in $policyPaths) {
             if (Test-Path $entry.Path) {
                 $props = Get-ItemProperty $entry.Path -ErrorAction SilentlyContinue
-                $propNames = $props.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }
+                $propNames = @($props.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' })
                 if ($propNames.Count -gt 0) {
                     Write-Host "`n  [*] Path: $($entry.Label)" -ForegroundColor Cyan
                     foreach ($prop in $propNames) {
@@ -4266,9 +4654,10 @@ function Detect-GPOIntervention {
         }
 
         if ($isPartOfDomain) {
-            Write-Host "`n  [*] Running gpresult for printer-related GPOs..." -ForegroundColor Cyan
-            $gpresult = & gpresult /R /Scope Computer 2>&1 | Select-String -Pattern "Printer|Print|Point"
-            if ($gpresult) {
+            Write-Host "`n  [*] Running gpresult for printer-related GPOs (15s timeout)..." -ForegroundColor Cyan
+            $gpRes = Invoke-TimedNativeCommand -FilePath "gpresult.exe" -Arguments "/R /Scope Computer" -TimeoutMs 15000
+            $gpresult = if (-not $gpRes.TimedOut -and $gpRes.StdOut) { @($gpRes.StdOut -split "`r?`n" | Select-String -Pattern "Printer|Print|Point") } else { @() }
+            if ($gpresult.Count -gt 0) {
                 Write-Host "  [!] GPO references found in Computer Policy:" -ForegroundColor Yellow
                 $gpresult | ForEach-Object { Write-Host "      $_" -ForegroundColor Cyan }
             } else {
@@ -4304,14 +4693,20 @@ function Parse-PrintEventLog {
         Write-Host "  ======================================================================"
     }
     try {
-        $events = Get-WinEvent -FilterHashtable @{
+        $filterHash = @{
             LogName = 'Microsoft-Windows-PrintService/Admin'
             Level   = @(2, 3)
-        } -MaxEvents 5 -ErrorAction SilentlyContinue
+        }
+        if ($NoBanner -and $script:sessionStartTime) {
+            $filterHash['StartTime'] = $script:sessionStartTime
+        }
+        $events = Get-WinEvent -FilterHashtable $filterHash -MaxEvents 5 -ErrorAction SilentlyContinue
         if ($events) {
             $resolutionMap = @{
-                '808' = "Driver install failure. Execute [43] Orphaned Driver Sweeper."
-                '842' = "Queue corruption. Execute [37] Force Purge Print Queue."
+                '215' = "Driver install/validation blocked (Win11 policy / InfPath). Execute [56] Point & Print or [96] Fix 0x00000006."
+                '315' = "Printer sharing/driver publishing failure. Execute [02] Deep 0x709/0x06 or [31] Spooler Reset."
+                '808' = "Driver install failure. Execute [43] Orphaned Driver Sweeper or [96] Signed Driver Fix."
+                '842' = "Queue corruption or GDI crash. Execute [37] Force Purge Print Queue (on Win11 Nov 2026 GDI bug, install KB5135566)."
                 '354' = "Spooler failed to start. Execute [38] Spooler Dependency Reset."
                 '824' = "Printer offline. Execute [26] WSD to TCP/IP Converter."
             }
@@ -4432,7 +4827,7 @@ function Remove-LocalPortUNC {
             Remove-ItemProperty -Path $portRegPath -Name $portName -ErrorAction Stop
 
             Write-Host "  [*] Port deleted from registry. Restarting Print Spooler..." -ForegroundColor Cyan
-            Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+            [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
 
             Write-Log "Port $portName removed via Registry Bypass." -Type "SUCCESS" -NoConsole
             Write-Host "  [+] BYPASS SUCCESS! Port $portName has been permanently deleted." -ForegroundColor Green
@@ -4516,46 +4911,56 @@ function Fix-HostServerRole {
         Write-Log $(if ($isEN) { "LSA backup failed; skipping the sharing mode change." } else { "Pencadangan LSA gagal; perubahan mode berbagi dilewati." }) -Type "WARNING"
     } elseif ($model.Mode -eq 'GuestOnly') {
         Write-Log $model.Status -Type "WARNING"
-        $answer = Read-Host $(if ($isEN) { "  Use Classic sharing so local users sign in as themselves? [Y/n]" } else { "  Gunakan mode Klasik agar pengguna lokal memakai akun masing-masing? [Y/t]" })
-        if ($null -ne $answer -and $answer.Trim() -match '^(y|yes|ya)?$') {
-            Set-LocalSharingMode 0
+        if (-not $script:NoPause -and (-not $script:IsReadOnlyMode) -and (-not [System.Console]::IsInputRedirected) -and [Environment]::UserInteractive) {
+            $answer = Read-Host $(if ($isEN) { "  Use Classic sharing so local users sign in as themselves? [Y/n]" } else { "  Gunakan mode Klasik agar pengguna lokal memakai akun masing-masing? [Y/t]" })
+            if ($null -ne $answer -and $answer.Trim() -match '^(y|yes|ya)?$') {
+                Set-LocalSharingMode 0
+            }
+        } else {
+            Write-Log $model.Action -Type "WARNING"
         }
     }
 
-    Write-Host $(if ($isEN) { "  [*] [2/10] Neutralizing RPC Auth Privacy 0x11b & Activating Remote RPC Endpoint..." } else { "  [*] [2/10] Membuka RPC Auth 0x11b & Mengizinkan Remote RPC Endpoint..." }) -ForegroundColor Cyan
-    Fix-RpcAuthn0x0000011b
-    Fix-RemoteSpoolerRpcEndpoint
-    Fix-NamedPipes
+    $prevDefer = $script:DeferSpoolerRestart
+    $script:DeferSpoolerRestart = $true
+    try {
+        Write-Host $(if ($isEN) { "  [*] [2/10] Neutralizing RPC Auth Privacy 0x11b & Activating Remote RPC Endpoint..." } else { "  [*] [2/10] Membuka RPC Auth 0x11b & Mengizinkan Remote RPC Endpoint..." }) -ForegroundColor Cyan
+        Fix-RpcAuthn0x0000011b
+        Fix-RemoteSpoolerRpcEndpoint
+        Fix-NamedPipes
 
-    Write-Host $(if ($isEN) { "  [*] [3/10] Aligning Multi-Layer RPC & Named Pipes (0x00000709 / 0x00000006)..." } else { "  [*] [3/10] Menyelaraskan Jalur RPC & Named Pipes (0x00000709 / 0x00000006)..." }) -ForegroundColor Cyan
-    Fix-Deep0x00000709
-    Fix-NullSessionPipes
-    Fix-UACTokenFilter
+        Write-Host $(if ($isEN) { "  [*] [3/10] Aligning Multi-Layer RPC & Named Pipes (0x00000709 / 0x00000006)..." } else { "  [*] [3/10] Menyelaraskan Jalur RPC & Named Pipes (0x00000709 / 0x00000006)..." }) -ForegroundColor Cyan
+        Fix-Deep0x00000709
+        Fix-NullSessionPipes
+        Fix-UACTokenFilter
 
-    Write-Host $(if ($isEN) { "  [*] [4/10] Auditing & Optimizing Shared Dot-Matrix / USB Printers (winprint / RAW)..." } else { "  [*] [4/10] Optimasi Printer Sharing Dot-Matrix / USB (winprint / RAW)..." }) -ForegroundColor Cyan
-    Optimize-HostPrinters
+        Write-Host $(if ($isEN) { "  [*] [4/10] Auditing & Optimizing Shared Dot-Matrix / USB Printers (winprint / RAW)..." } else { "  [*] [4/10] Optimasi Printer Sharing Dot-Matrix / USB (winprint / RAW)..." }) -ForegroundColor Cyan
+        Optimize-HostPrinters
 
-    Write-Host $(if ($isEN) { "  [*] [5/10] Enforcing Network Connection Profile to Private..." } else { "  [*] [5/10] Mengubah Profil Jaringan ke Mode Private..." }) -ForegroundColor Cyan
-    Set-NetworkPrivate
-    Disable-FastStartup
+        Write-Host $(if ($isEN) { "  [*] [5/10] Enforcing Network Connection Profile to Private..." } else { "  [*] [5/10] Mengubah Profil Jaringan ke Mode Private..." }) -ForegroundColor Cyan
+        Set-NetworkPrivate
+        Disable-FastStartup
 
-    Write-Host $(if ($isEN) { "  [*] [6/10] Opening Passwordless Sharing & Guest Access Permissions..." } else { "  [*] [6/10] Membuka Akses Berbagi Tanpa Sandi & Izin Guest..." }) -ForegroundColor Cyan
-    Disable-PasswordSharing
-    Enable-SMBGuest
+        Write-Host $(if ($isEN) { "  [*] [6/10] Opening Passwordless Sharing & Guest Access Permissions..." } else { "  [*] [6/10] Membuka Akses Berbagi Tanpa Sandi & Izin Guest..." }) -ForegroundColor Cyan
+        Disable-PasswordSharing
+        Enable-SMBGuest
 
-    Write-Host $(if ($isEN) { "  [*] [7/10] Opening Windows Firewall for File & Printer Sharing and WSD Discovery..." } else { "  [*] [7/10] Membuka Akses Firewall untuk Printer & Penemuan WSD..." }) -ForegroundColor Cyan
-    Open-Firewall
-    Fix-WSDFirewall
+        Write-Host $(if ($isEN) { "  [*] [7/10] Opening Windows Firewall for File & Printer Sharing and WSD Discovery..." } else { "  [*] [7/10] Membuka Akses Firewall untuk Printer & Penemuan WSD..." }) -ForegroundColor Cyan
+        Open-Firewall
+        Fix-WSDFirewall
 
-    Write-Host $(if ($isEN) { "  [*] [8/10] Disabling SMB Server Security Signing Enforcement..." } else { "  [*] [8/10] Mematikan Wajib SMB Server Signing..." }) -ForegroundColor Cyan
-    Fix-SMBSigning
+        Write-Host $(if ($isEN) { "  [*] [8/10] Disabling SMB Server Security Signing Enforcement..." } else { "  [*] [8/10] Mematikan Wajib SMB Server Signing..." }) -ForegroundColor Cyan
+        Fix-SMBSigning
 
-    Write-Host $(if ($isEN) { "  [*] [9/10] Sanitizing Printer Share Names (Removing illegal characters & spaces)..." } else { "  [*] [9/10] Merapikan Nama Share Printer dari Spasi & Karakter Ilegal..." }) -ForegroundColor Cyan
-    Sanitize-PrinterShareName -NoBanner
+        Write-Host $(if ($isEN) { "  [*] [9/10] Sanitizing Printer Share Names (Removing illegal characters & spaces)..." } else { "  [*] [9/10] Merapikan Nama Share Printer dari Spasi & Karakter Ilegal..." }) -ForegroundColor Cyan
+        Sanitize-PrinterShareName -NoBanner
 
-    Write-Host $(if ($isEN) { "  [*] [10/10] Configuring Native Spooler Crash Recovery (2s SCM) & Restarting Spooler..." } else { "  [*] [10/10] Memasang Pemulihan Otomatis Crash Spooler (2s SCM) & Restart Spooler..." }) -ForegroundColor Cyan
-    Set-SpoolerRecovery
-    Reset-Spooler
+        Write-Host $(if ($isEN) { "  [*] [10/10] Configuring Native Spooler Crash Recovery (2s SCM) & Restarting Spooler..." } else { "  [*] [10/10] Memasang Pemulihan Otomatis Crash Spooler (2s SCM) & Restart Spooler..." }) -ForegroundColor Cyan
+        Set-SpoolerRecovery
+        Reset-Spooler
+    } finally {
+        $script:DeferSpoolerRestart = $prevDefer
+    }
 
     Write-Log "Host Server Optimization concluded." -Type "SUCCESS" -NoConsole
     Write-Host ""
@@ -4572,46 +4977,51 @@ function Fix-ClientWorkstationRole {
     Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
     Write-Log "Running Client Workstation Optimization (LANG=$script:lang)" -Type "INFO" -NoConsole
 
-    Write-Host $(if ($isEN) { "  [*] [1/10] Securing Registry Backup..." } else { "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
-    Backup-Registry
+    $prevDefer = $script:DeferSpoolerRestart
+    $script:DeferSpoolerRestart = $true
+    try {
+        Write-Host $(if ($isEN) { "  [*] [1/10] Securing Registry Backup..." } else { "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
+        Backup-Registry
 
-    Write-Host $(if ($isEN) { "  [*] [2/10] Activating RPC Named Pipes, TCP Protocols & Remote Spooler Endpoint..." } else { "  [*] [2/10] Mengaktifkan Jalur Protokol RPC Named Pipes, TCP & Remote Endpoint..." }) -ForegroundColor Cyan
-    Fix-RpcAuthn0x0000011b
-    Fix-NamedPipes
-    Fix-RemoteSpoolerRpcEndpoint
+        Write-Host $(if ($isEN) { "  [*] [2/10] Activating RPC Named Pipes, TCP Protocols & Remote Spooler Endpoint..." } else { "  [*] [2/10] Mengaktifkan Jalur Protokol RPC Named Pipes, TCP & Remote Endpoint..." }) -ForegroundColor Cyan
+        Fix-RpcAuthn0x0000011b
+        Fix-NamedPipes
+        Fix-RemoteSpoolerRpcEndpoint
 
-    Write-Host $(if ($isEN) { "  [*] [3/10] Aligning Point & Print Driver Elevation Bypass (InForest=0, Trusted=0)..." } else { "  [*] [3/10] Menyelaraskan Kebijakan Point and Print (InForest=0, Trusted=0)..." }) -ForegroundColor Cyan
-    Fix-AdvancedPointAndPrint
+        Write-Host $(if ($isEN) { "  [*] [3/10] Aligning Point & Print Driver Elevation Bypass (InForest=0, Trusted=0)..." } else { "  [*] [3/10] Menyelaraskan Kebijakan Point and Print (InForest=0, Trusted=0)..." }) -ForegroundColor Cyan
+        Fix-AdvancedPointAndPrint
 
-    Write-Host $(if ($isEN) { "  [*] [4/10] Executing Deep 10-Layer Error 0x00000006 & V3 Driver Remediations..." } else { "  [*] [4/10] Menjalankan Remediasi 10-Lapisan Error 0x00000006 & Driver V3..." }) -ForegroundColor Cyan
-    Repair-Deep0x00000006AndV3Driver
+        Write-Host $(if ($isEN) { "  [*] [4/10] Executing Deep 10-Layer Error 0x00000006 & V3 Driver Remediations..." } else { "  [*] [4/10] Menjalankan Remediasi 10-Lapisan Error 0x00000006 & Driver V3..." }) -ForegroundColor Cyan
+        Repair-Deep0x00000006AndV3Driver -SkipPointAndPrint
 
-    Write-Host $(if ($isEN) { "  [*] [5/10] Disabling SMB Client Signing & Allowing Insecure Guest Auth..." } else { "  [*] [5/10] Mematikan SMB Signing & Mengizinkan Akses Guest..." }) -ForegroundColor Cyan
-    Fix-SMBSigning
-    Enable-SMBGuest
+        Write-Host $(if ($isEN) { "  [*] [5/10] Disabling SMB Client Signing & Allowing Insecure Guest Auth..." } else { "  [*] [5/10] Mematikan SMB Signing & Mengizinkan Akses Guest..." }) -ForegroundColor Cyan
+        Fix-SMBSigning
+        Enable-SMBGuest
 
-    Write-Host $(if ($isEN) { "  [*] [6/10] Optimizing SMB KeepConn (0x40), Driver Copy (0x02) & RPC Bitness (0x7e)..." } else { "  [*] [6/10] Optimasi SMB KeepConn (0x40), Salin Driver (0x02) & Bitness RPC (0x7e)..." }) -ForegroundColor Cyan
-    Fix-Network0x00000040
-    Fix-DriverCopy0x00000002
-    Fix-RpcBitness0x0000007e
+        Write-Host $(if ($isEN) { "  [*] [6/10] Optimizing SMB KeepConn (0x40), Driver Copy (0x02) & RPC Bitness (0x7e)..." } else { "  [*] [6/10] Optimasi SMB KeepConn (0x40), Salin Driver (0x02) & Bitness RPC (0x7e)..." }) -ForegroundColor Cyan
+        Fix-Network0x00000040
+        Fix-DriverCopy0x00000002
+        Fix-RpcBitness0x0000007e
 
-    Write-Host $(if ($isEN) { "  [*] [7/10] Fixing HKCU Printer Registry Key Permissions..." } else { "  [*] [7/10] Memperbaiki Izin Kunci Registri Printer HKCU..." }) -ForegroundColor Cyan
-    Fix-HKCU-PrinterKeyPerms
+        Write-Host $(if ($isEN) { "  [*] [7/10] Fixing HKCU Printer Registry Key Permissions..." } else { "  [*] [7/10] Memperbaiki Izin Kunci Registri Printer HKCU..." }) -ForegroundColor Cyan
+        Fix-HKCU-PrinterKeyPerms
 
-    Write-Host $(if ($isEN) { "  [*] [8/10] Enabling Network Discovery Services (mDNS, LLMNR, SSDP)..." } else { "  [*] [8/10] Mengaktifkan Layanan Penemuan Perangkat Jaringan (mDNS, WSD)..." }) -ForegroundColor Cyan
-    Fix-mDNS
-    Fix-NetworkServices
+        Write-Host $(if ($isEN) { "  [*] [8/10] Enabling Network Discovery Services (mDNS, LLMNR, SSDP)..." } else { "  [*] [8/10] Mengaktifkan Layanan Penemuan Perangkat Jaringan (mDNS, WSD)..." }) -ForegroundColor Cyan
+        Fix-mDNS
+        Fix-NetworkServices
 
-    Write-Host $(if ($isEN) { "  [*] [9/10] Opening Firewall Rules & Flushing DNS Cache..." } else { "  [*] [9/10] Membuka Port Firewall & Menyegarkan Cache DNS..." }) -ForegroundColor Cyan
-    Open-Firewall
-    Set-NetworkPrivate
-    Disable-FastStartup
-    try { $LASTEXITCODE = 0; ipconfig /flushdns > $null 2>&1 } catch {}
+        Write-Host $(if ($isEN) { "  [*] [9/10] Opening Firewall Rules & Flushing DNS Cache..." } else { "  [*] [9/10] Membuka Port Firewall & Menyegarkan Cache DNS..." }) -ForegroundColor Cyan
+        Open-Firewall
+        Set-NetworkPrivate
+        Disable-FastStartup
+        [void](Invoke-TimedNativeCommand -FilePath "ipconfig.exe" -Arguments "/flushdns" -TimeoutMs 10000)
 
-    Write-Host $(if ($isEN) { "  [*] [10/10] Flushing Stale SMB Sessions & Verifying Spooler..." } else { "  [*] [10/10] Membersihkan Sesi SMB Usang & Memeriksa Spooler..." }) -ForegroundColor Cyan
-    try { & net.exe use * /delete /y > $null 2>&1 } catch {}
-    $spState = (Get-Service spooler -EA SilentlyContinue).Status
-    if ($spState -ne 'Running') { Start-Service spooler -EA SilentlyContinue }
+        Write-Host $(if ($isEN) { "  [*] [10/10] Flushing Stale SMB Sessions & Restarting Print Spooler..." } else { "  [*] [10/10] Membersihkan Sesi SMB Usang & Merestart Print Spooler..." }) -ForegroundColor Cyan
+        [void](Invoke-TimedNativeCommand -FilePath "net.exe" -Arguments "use * /delete /y" -TimeoutMs 10000)
+        [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
+    } finally {
+        $script:DeferSpoolerRestart = $prevDefer
+    }
 
     Write-Log "Client Workstation Optimization concluded." -Type "SUCCESS" -NoConsole
     Write-Host ""
@@ -4657,13 +5067,17 @@ function Get-SystemHealthSummary {
     $smbSignReq = $false
     try {
         $signVal = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name "RequireSecuritySignature" -ErrorAction SilentlyContinue).RequireSecuritySignature
-        if ($signVal -eq 1) { $smbSignReq = $true }
+        if ($script:buildNumber -ge 26100) {
+            if ($signVal -ne 0) { $smbSignReq = $true }
+        } else {
+            if ($signVal -eq 1) { $smbSignReq = $true }
+        }
     } catch {}
 
-    $passSharingOff = $true
+    $passSharingOff = $false
     try {
         $blankVal = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name "LimitBlankPasswordUse" -ErrorAction SilentlyContinue).LimitBlankPasswordUse
-        if ($blankVal -eq 1) { $passSharingOff = $false }
+        $passSharingOff = ($blankVal -eq 0)
     } catch {}
 
     return @{
@@ -4716,9 +5130,9 @@ function Fix-NullSessionPipes {
 function Reset-ArpAndRouteTable {
     Write-Log "Flushing ARP cache and NetBIOS name tables..." -Type "INFO"
     try {
-        $LASTEXITCODE = 0; & arp.exe -d * > $null 2>&1
-        $LASTEXITCODE = 0; & nbtstat.exe -R > $null 2>&1
-        $LASTEXITCODE = 0; & nbtstat.exe -RR > $null 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "arp.exe" -Arguments "-d *" -TimeoutMs 8000)
+        [void](Invoke-TimedNativeCommand -FilePath "nbtstat.exe" -Arguments "-R" -TimeoutMs 10000)
+        [void](Invoke-TimedNativeCommand -FilePath "nbtstat.exe" -Arguments "-RR" -TimeoutMs 10000)
         Write-Log "ARP cache and NetBIOS name tables flushed." -Type "SUCCESS" -NoConsole
         Write-Host $(if ($script:lang -eq "EN") { "  [+] ARP table and NetBIOS cache flushed (clearing stale MAC/IP bindings)." } else { "  [+] Tabel ARP & cache NetBIOS dibersihkan (membersihkan asosiasi IP/MAC usang)." }) -ForegroundColor Green
     }
@@ -4733,13 +5147,10 @@ function Fix-RemoteSpoolerRpcEndpoint {
         $polPrint = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
         if (-not (Test-Path $polPrint)) { New-Item -Path $polPrint -Force | Out-Null }
         Set-SafeReg -Path $polPrint -Name RegisterSpoolerRemoteRpcEndPoint -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-        # Restart spooler so RPC endpoint policy changes take effect immediately
-        Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
-        Start-Sleep -Seconds 1
-        $spState = Get-Service spooler -ErrorAction SilentlyContinue
-        if ($spState -and $spState.Status -ne 'Running') { Start-Service spooler -ErrorAction SilentlyContinue }
-        Write-Log "RegisterSpoolerRemoteRpcEndPoint policy enforced (Value=1) + Spooler restarted." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] Remote RPC endpoint enabled + Spooler restarted (Ready for client connections)." } else { "  [+] Endpoint RPC jarak jauh aktif + Spooler direstart (Siap menerima koneksi klien)." }) -ForegroundColor Green
+        # Restart spooler immediately in standalone mode, or defer until final restart in batch mode
+        [void](Invoke-SafeSpoolerControl -Action Restart)
+        Write-Log "RegisterSpoolerRemoteRpcEndPoint policy enforced (Value=1)." -Type "SUCCESS" -NoConsole
+        Write-Host $(if ($script:lang -eq "EN") { "  [+] Remote RPC endpoint enabled (Ready for client connections)." } else { "  [+] Endpoint RPC jarak jauh aktif (Siap menerima koneksi klien)." }) -ForegroundColor Green
     }
     catch {
         Write-Log "Failed to enforce RegisterSpoolerRemoteRpcEndPoint: $($_.Exception.Message)" -Type "WARNING"
@@ -4760,184 +5171,194 @@ function AllFix-Core {
         Write-Log $model.Action -Type "WARNING"
     }
 
-    Write-Host $(if ($isEN) { "  [*] [1/50] Detecting Operating System..." } else { "  [*] [1/50] Mendeteksi Sistem Operasi..." }) -ForegroundColor Cyan
-    Write-Host "      $script:productName Build $script:buildNumber" -ForegroundColor Gray
-
-    Write-Host $(if ($isEN) { "  [*] [2/50] Securing Registry Backup..." } else { "  [*] [2/50] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
-    Backup-Registry
-
-    Write-Host $(if ($isEN) { "  [*] [3/50] Refreshing Group Policy cache (gpupdate)..." } else { "  [*] [3/50] Memperbarui Cache Kebijakan Sistem (gpupdate)..." }) -ForegroundColor Cyan
-    try { $LASTEXITCODE = 0; gpupdate /force > $null 2>&1 } catch {}
-
-    Write-Host $(if ($isEN) { "  [*] [4/50] Auditing & Initializing RPC / DCOM Services..." } else { "  [*] [4/50] Memeriksa & Mengaktifkan Layanan RPC & DCOM..." }) -ForegroundColor Cyan
-    Check-RPC
-
-    Write-Host $(if ($isEN) { "  [*] [5/50] Patching Error 0x0000011b (RpcAuthnLevelPrivacy)..." } else { "  [*] [5/50] Memperbaiki Error 0x0000011b (RpcAuthnLevelPrivacy)..." }) -ForegroundColor Cyan
-    Fix-RpcAuthn0x0000011b
-
-    Write-Host $(if ($isEN) { "  [*] [6/50] Deep Fix Error 0x00000709 / 0x00000006 (Multi-Layer RPC & Point and Print)..." } else { "  [*] [6/50] Memperbaiki Error 0x00000709 / 0x00000006 (Jalur RPC & Point and Print)..." }) -ForegroundColor Cyan
-    Fix-Deep0x00000709
-    Optimize-HostPrinters
-
-    Write-Host $(if ($isEN) { "  [*] [7/50] Aligning KB5089549 Driver Policy & HKCU Permissions..." } else { "  [*] [7/50] Menyelaraskan Kebijakan Driver & Izin Registri HKCU..." }) -ForegroundColor Cyan
-    Fix-CrossSignedDriverPolicy
-    Fix-HKCU-PrinterKeyPerms
-
-    Write-Host $(if ($isEN) { "  [*] [8/50] Bypassing Error 0x00000bc4 (No Printers Found)..." } else { "  [*] [8/50] Mengatasi Error 0x00000bc4 (Printer Jaringan Tidak Ditemukan)..." }) -ForegroundColor Cyan
-    Fix-Discovery0x00000bc4
-
-    Write-Host $(if ($isEN) { "  [*] [9/50] Fixing Error 0x00000040 (KeepConn & Network Availability)..." } else { "  [*] [9/50] Memperbaiki Error 0x00000040 (KeepConn & Nama Jaringan)..." }) -ForegroundColor Cyan
-    Fix-Network0x00000040
-
-    Write-Host $(if ($isEN) { "  [*] [10/50] Fixing Error 0x00000002 (CopyFilesPolicy Driver Ingestion)..." } else { "  [*] [10/50] Mengatasi Error 0x00000002 (Kebijakan Salin Berkas Driver)..." }) -ForegroundColor Cyan
-    Fix-DriverCopy0x00000002
-
-    Write-Host $(if ($isEN) { "  [*] [11/50] Fixing Error 0x0000007e (RPC Bitness Mismatch 32/64-bit)..." } else { "  [*] [11/50] Mengatasi Error 0x0000007e (Bitness Driver 32/64-bit)..." }) -ForegroundColor Cyan
-    Fix-RpcBitness0x0000007e
-
-    Write-Host $(if ($isEN) { "  [*] [12/50] Enabling DnsOnWire, StrictNameChecking & UAC Token Filter Bypass..." } else { "  [*] [12/50] Mengaktifkan Nama Jaringan & Bypass Filter Token UAC..." }) -ForegroundColor Cyan
+    $prevDefer = $script:DeferSpoolerRestart
+    $script:DeferSpoolerRestart = $true
     try {
-        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name DnsOnWire -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name DisableStrictNameChecking -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+        Write-Host $(if ($isEN) { "  [*] [1/50] Detecting Operating System..." } else { "  [*] [1/50] Mendeteksi Sistem Operasi..." }) -ForegroundColor Cyan
+        Write-Host "      $script:productName Build $script:buildNumber" -ForegroundColor Gray
+
+        Write-Host $(if ($isEN) { "  [*] [2/50] Securing Registry Backup..." } else { "  [*] [2/50] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
+        Backup-Registry
+
+        Write-Host $(if ($isEN) { "  [*] [3/50] Refreshing Group Policy cache (gpupdate /force /wait:0)..." } else { "  [*] [3/50] Memperbarui Cache Kebijakan Sistem (gpupdate /force /wait:0)..." }) -ForegroundColor Cyan
+        [void](Invoke-TimedNativeCommand -FilePath "gpupdate.exe" -Arguments "/force /wait:0" -TimeoutMs 15000)
+
+        Write-Host $(if ($isEN) { "  [*] [4/50] Auditing & Initializing RPC / DCOM Services..." } else { "  [*] [4/50] Memeriksa & Mengaktifkan Layanan RPC & DCOM..." }) -ForegroundColor Cyan
+        Check-RPC
+
+        Write-Host $(if ($isEN) { "  [*] [5/50] Patching Error 0x0000011b (RpcAuthnLevelPrivacy)..." } else { "  [*] [5/50] Memperbaiki Error 0x0000011b (RpcAuthnLevelPrivacy)..." }) -ForegroundColor Cyan
+        Fix-RpcAuthn0x0000011b
+
+        Write-Host $(if ($isEN) { "  [*] [6/50] Deep Fix Error 0x00000709 / 0x00000006 (Multi-Layer RPC & V3 Handles)..." } else { "  [*] [6/50] Memperbaiki Error 0x00000709 / 0x00000006 (Jalur RPC & Handle V3)..." }) -ForegroundColor Cyan
+        Fix-Deep0x00000709 -SkipPointAndPrint
+        Optimize-HostPrinters
+
+        Write-Host $(if ($isEN) { "  [*] [7/50] Aligning KB5089549 Driver Policy & HKCU Permissions..." } else { "  [*] [7/50] Menyelaraskan Kebijakan Driver & Izin Registri HKCU..." }) -ForegroundColor Cyan
+        Fix-CrossSignedDriverPolicy
+        Fix-HKCU-PrinterKeyPerms
+
+        Write-Host $(if ($isEN) { "  [*] [8/50] Bypassing Error 0x00000bc4 (No Printers Found)..." } else { "  [*] [8/50] Mengatasi Error 0x00000bc4 (Printer Jaringan Tidak Ditemukan)..." }) -ForegroundColor Cyan
+        Fix-Discovery0x00000bc4
+
+        Write-Host $(if ($isEN) { "  [*] [9/50] Fixing Error 0x00000040 (KeepConn & Network Availability)..." } else { "  [*] [9/50] Memperbaiki Error 0x00000040 (KeepConn & Nama Jaringan)..." }) -ForegroundColor Cyan
+        Fix-Network0x00000040
+
+        Write-Host $(if ($isEN) { "  [*] [10/50] Fixing Error 0x00000002 (CopyFilesPolicy Driver Ingestion)..." } else { "  [*] [10/50] Mengatasi Error 0x00000002 (Kebijakan Salin Berkas Driver)..." }) -ForegroundColor Cyan
+        Fix-DriverCopy0x00000002
+
+        Write-Host $(if ($isEN) { "  [*] [11/50] Fixing Error 0x0000007e (RPC Bitness Mismatch 32/64-bit)..." } else { "  [*] [11/50] Mengatasi Error 0x0000007e (Bitness Driver 32/64-bit)..." }) -ForegroundColor Cyan
+        Fix-RpcBitness0x0000007e
+
+        Write-Host $(if ($isEN) { "  [*] [12/50] Enabling DnsOnWire, StrictNameChecking & UAC Token Filter Bypass..." } else { "  [*] [12/50] Mengaktifkan Nama Jaringan & Bypass Filter Token UAC..." }) -ForegroundColor Cyan
+        try {
+            Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name DnsOnWire -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+            Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name DisableStrictNameChecking -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+        }
+        catch {}
+        Fix-UACTokenFilter
+
+        Write-Host $(if ($isEN) { "  [*] [13/50] Disabling SMB Signing Requirement (Fix Win 11 Access)..." } else { "  [*] [13/50] Mematikan Wajib SMB Signing (Fix Windows 11 Gagal Konek)..." }) -ForegroundColor Cyan
+        Fix-SMBSigning
+
+        Write-Host $(if ($isEN) { "  [*] [14/50] Enforcing Modern SMB2/SMB3 Compatibility & Provider Order..." } else { "  [*] [14/50] Memastikan Kompatibilitas Modern SMB2/SMB3 & Urutan Provider..." }) -ForegroundColor Cyan
+        Fix-ModernSMB
+        Fix-ProviderOrder
+
+        Write-Host $(if ($isEN) { "  [*] [15/50] Enforcing RPC via Named Pipes & TCP Pathways..." } else { "  [*] [15/50] Mengaktifkan RPC via Named Pipes & TCP..." }) -ForegroundColor Cyan
+        Fix-NamedPipes
+
+        Write-Host $(if ($isEN) { "  [*] [16/50] Disabling Client-Side Rendering (CSR)..." } else { "  [*] [16/50] Mematikan Client-Side Rendering (CSR)..." }) -ForegroundColor Cyan
+        Fix-CSR
+
+        Write-Host $(if ($isEN) { "  [*] [17/50] Disabling Print Driver Isolation Policy..." } else { "  [*] [17/50] Mematikan Isolasi Driver Printer..." }) -ForegroundColor Cyan
+        try {
+            $polPrinters = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
+            if (-not (Test-Path $polPrinters)) { New-Item -Path $polPrinters -Force | Out-Null }
+            Set-SafeReg -Path $polPrinters -Name PrintDriverIsolationExecutionPolicy -Value 0 -Type DWord -Force
+        }
+        catch {}
+
+        Write-Host $(if ($isEN) { "  [*] [18/50] Starting Discovery Services (mDNS, WSD, NetBIOS)..." } else { "  [*] [18/50] Mengaktifkan Layanan Penemuan Jaringan (mDNS, WSD, NetBIOS)..." }) -ForegroundColor Cyan
+        Fix-mDNS
+        Fix-NetworkServices
+
+        Write-Host $(if ($isEN) { "  [*] [19/50] Configuring Windows Firewall Rules for File & Printer Sharing..." } else { "  [*] [19/50] Membuka Akses Firewall untuk Printer & Berbagi Berkas..." }) -ForegroundColor Cyan
+        Open-Firewall
+        Fix-WSDFirewall
+
+        Write-Host $(if ($isEN) { "  [*] [20/50] Opening SMB Guest Access & Dropping Anonymous Blocks..." } else { "  [*] [20/50] Membuka Akses SMB Guest & Anonymous..." }) -ForegroundColor Cyan
+        Enable-SMBGuest
+
+        Write-Host $(if ($isEN) { "  [*] [21/50] Disabling Password Protected Network Sharing..." } else { "  [*] [21/50] Mematikan Berbagi Berproteksi Password..." }) -ForegroundColor Cyan
+        Disable-PasswordSharing
+
+        Write-Host $(if ($isEN) { "  [*] [22/50] Aligning LSA Protection, NTLMv2 & Credential Guard..." } else { "  [*] [22/50] Menyelaraskan Proteksi LSA, Otentikasi NTLMv2 & Credential Guard..." }) -ForegroundColor Cyan
+        Fix-LSAProtection
+        Fix-NTLMv2
+        Fix-CredentialGuard
+
+        Write-Host $(if ($isEN) { "  [*] [23/50] Bypassing Smart App Control (SAC) Driver Block..." } else { "  [*] [23/50] Mengatasi Pembatasan Smart App Control (SAC)..." }) -ForegroundColor Cyan
+        Fix-SAC
+
+        Write-Host $(if ($isEN) { "  [*] [24/50] Initializing IPP & Mopria Print Sharing Foundation..." } else { "  [*] [24/50] Menyiapkan Fondasi Berbagi IPP & Mopria..." }) -ForegroundColor Cyan
+        Fix-IPPSharing
+
+        Write-Host $(if ($isEN) { "  [*] [25/50] Disabling WPP (Allowing Legacy Network Printer Drivers)..." } else { "  [*] [25/50] Menonaktifkan WPP untuk Mengizinkan Driver Jaringan..." }) -ForegroundColor Cyan
+        try {
+            $wppKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"
+            if (-not (Test-Path $wppKey)) { New-Item -Path $wppKey -Force | Out-Null }
+            Set-SafeReg -Path $wppKey -Name WindowsProtectedPrintMode -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+            Remove-SafeReg -Path $wppKey -Name WindowsProtectedPrintGroupPolicyState
+        }
+        catch {}
+
+        Write-Host $(if ($isEN) { "  [*] [26/50] Configuring RDP Printer Redirection & LPD Protocols..." } else { "  [*] [26/50] Menyesuaikan Protokol Printer RDP & LPD..." }) -ForegroundColor Cyan
+        Fix-RDPPrinter
+        Manage-LPR
+
+        Write-Host $(if ($isEN) { "  [*] [27/50] Forcing Network Connection Profiles to Private Mode..." } else { "  [*] [27/50] Mengubah Kategori Jaringan ke Mode Private..." }) -ForegroundColor Cyan
+        Set-NetworkPrivate
+        Disable-FastStartup
+
+        Write-Host $(if ($isEN) { "  [*] [28/50] Deprioritizing Hyper-V / WSL Virtual Network Adapters..." } else { "  [*] [28/50] Menyesuaikan Prioritas Adaptor Jaringan Virtual Hyper-V..." }) -ForegroundColor Cyan
+        Fix-HyperVConflict
+
+        Write-Host $(if ($isEN) { "  [*] [29/50] Flushing DNS Cache & Refreshing Network Tables..." } else { "  [*] [29/50] Membersihkan Cache DNS & Tabel Resolusi Jaringan..." }) -ForegroundColor Cyan
+        Reset-Network
+
+        Write-Host $(if ($isEN) { "  [*] [30/50] Stopping Print Spooler Service..." } else { "  [*] [30/50] Menghentikan Sementara Layanan Spooler..." }) -ForegroundColor Cyan
+        [void](Invoke-SafeSpoolerControl -Action Stop -ForceImmediate)
+
+        Write-Host $(if ($isEN) { "  [*] [31/50] Configuring Spooler Auto-Restart on Failure..." } else { "  [*] [31/50] Mengatur Pemulihan Otomatis Spooler Saat Crash..." }) -ForegroundColor Cyan
+        Set-SpoolerRecovery
+
+        Write-Host $(if ($isEN) { "  [*] [32/50] Purging Stale Spooler Dependencies (http & RPCSS)..." } else { "  [*] [32/50] Membersihkan Dependensi Layanan Spooler (http & RPCSS)..." }) -ForegroundColor Cyan
+        Reset-SpoolerDependency
+
+        Write-Host $(if ($isEN) { "  [*] [33/50] Resetting PRINTERS Folder Permissions (Universal SID)..." } else { "  [*] [33/50] Mereset Hak Akses Folder Antrean Cetak PRINTERS..." }) -ForegroundColor Cyan
+        Reset-SpoolerPerm
+
+        Write-Host $(if ($isEN) { "  [*] [34/50] Purging Stale Spooler Queue & Splwow64 Handles..." } else { "  [*] [34/50] Membersihkan Antrean Spooler yang Menumpuk..." }) -ForegroundColor Cyan
+        Reset-Spooler
+
+        Write-Host $(if ($isEN) { "  [*] [35/50] Bypassing AppContainer Loopback for Edge & UWP Apps..." } else { "  [*] [35/50] Menyesuaikan Izin Loopback Aplikasi Windows & Edge..." }) -ForegroundColor Cyan
+        Fix-UWPPrinting
+
+        Write-Host $(if ($isEN) { "  [*] [36/50] Applying Advanced Point & Print Elevation Overrides..." } else { "  [*] [36/50] Menerapkan Override Kebijakan Point and Print..." }) -ForegroundColor Cyan
+        Fix-AdvancedPointAndPrint
+
+        Write-Host $(if ($isEN) { "  [*] [37/50] Auditing Spooler Crash Auto-Recovery Configuration..." } else { "  [*] [37/50] Memeriksa Konfigurasi Pemulihan Otomatis Spooler..." }) -ForegroundColor Cyan
+        Test-SpoolerRecovery
+
+        Write-Host $(if ($isEN) { "  [*] [38/50] Restarting Background Intelligent Transfer Service (BITS)..." } else { "  [*] [38/50] Merestart Layanan Transfer Berkas Latar Belakang (BITS)..." }) -ForegroundColor Cyan
+        Manage-BITS
+
+        Write-Host $(if ($isEN) { "  [*] [39/50] Verifying Spooler Status..." } else { "  [*] [39/50] Memastikan Layanan Spooler Berjalan Normal..." }) -ForegroundColor Cyan
+        [void](Invoke-SafeSpoolerControl -Action Start -ForceImmediate)
+        Write-Host $(if ($isEN) { "  [+] Print Spooler validated operational." } else { "  [+] Layanan Spooler aktif dan terverifikasi normal." }) -ForegroundColor Green
+
+        Write-Host $(if ($isEN) { "  [*] [40/50] Purging Kerberos Ticket & Stale SMB Session Cache..." } else { "  [*] [40/50] Membersihkan Tiket Kerberos & Sesi SMB Usang..." }) -ForegroundColor Cyan
+        [void](Invoke-TimedNativeCommand -FilePath "klist.exe" -Arguments "purge" -TimeoutMs 8000)
+        [void](Invoke-TimedNativeCommand -FilePath "net.exe" -Arguments "use * /delete /y" -TimeoutMs 10000)
+
+        Write-Host $(if ($isEN) { "  [*] [41/50] Validating System Diagnostic Service (WdiSystemHost)..." } else { "  [*] [41/50] Memeriksa Layanan Diagnostik Sistem (WdiSystemHost)..." }) -ForegroundColor Cyan
+        try {
+            $wdi = Get-Service WdiSystemHost -ErrorAction SilentlyContinue
+            if ($wdi -and $wdi.Status -ne 'Running') { Start-Service WdiSystemHost -ErrorAction SilentlyContinue }
+        } catch {}
+
+        Write-Host $(if ($isEN) { "  [*] [42/50] Registering Multicast DNS..." } else { "  [*] [42/50] Mendaftarkan Ulang DNS Multicast..." }) -ForegroundColor Cyan
+        [void](Invoke-TimedNativeCommand -FilePath "ipconfig.exe" -Arguments "/registerdns" -TimeoutMs 10000)
+
+        Write-Host $(if ($isEN) { "  [*] [43/50] Generating System Restore Point..." } else { "  [*] [43/50] Membuat Titik Pemulihan Sistem (Restore Point)..." }) -ForegroundColor Cyan
+        Create-RestorePoint
+
+        Write-Host $(if ($isEN) { "  [*] [44/50] Scanning & Optimizing V4 Print Class Drivers..." } else { "  [*] [44/50] Memeriksa & Mengoptimalkan Driver Printer Kelas V4..." }) -ForegroundColor Cyan
+        Fix-V4ClassDriver -NoBanner
+
+        Write-Host $(if ($isEN) { "  [*] [45/50] Configuring NullSessionPipes & Anonymous Spooler Access..." } else { "  [*] [45/50] Mengonfigurasi Akses NullSessionPipes & Berbagi Spooler..." }) -ForegroundColor Cyan
+        Fix-NullSessionPipes
+
+        Write-Host $(if ($isEN) { "  [*] [46/50] Flushing ARP Cache & NetBIOS Name Resolution Tables..." } else { "  [*] [46/50] Membersihkan Cache ARP & Tabel Resolusi Nama NetBIOS..." }) -ForegroundColor Cyan
+        Reset-ArpAndRouteTable
+
+        Write-Host $(if ($isEN) { "  [*] [47/50] Enforcing Spooler Remote RPC Endpoint Policy & Reloading Spooler..." } else { "  [*] [47/50] Mengizinkan Endpoint RPC Jarak Jauh & Memuat Ulang Spooler..." }) -ForegroundColor Cyan
+        Fix-RemoteSpoolerRpcEndpoint
+        [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
+
+        Write-Host $(if ($isEN) { "  [*] [48/50] Sanitizing Printer Share Names (Removing illegal characters)..." } else { "  [*] [48/50] Merapikan Nama Share Printer dari Karakter Ilegal..." }) -ForegroundColor Cyan
+        Sanitize-PrinterShareName -NoBanner
+
+        Write-Host $(if ($isEN) { "  [*] [49/50] Deploying Post-Update Auto-Reapply Scheduled Task..." } else { "  [*] [49/50] Memasang Tugas Pemulihan Otomatis Paska Update Windows..." }) -ForegroundColor Cyan
+        Set-PostPatchTuesdayTask
+
+        Write-Host $(if ($isEN) { "  [*] [50/50] Parsing PrintService Event Log & Final Spooler Validation..." } else { "  [*] [50/50] Menganalisis Log Peristiwa Cetak & Validasi Akhir Spooler..." }) -ForegroundColor Cyan
+        Parse-PrintEventLog -NoBanner
+        [void](Invoke-SafeSpoolerControl -Action Start -ForceImmediate)
+        Write-Host $(if ($isEN) { "  [+] All validations passed. Print Spooler running smoothly." } else { "  [+] Seluruh validasi selesai. Layanan Spooler berjalan sempurna." }) -ForegroundColor Green
+    } finally {
+        $script:DeferSpoolerRestart = $prevDefer
     }
-    catch {}
-    Fix-UACTokenFilter
-
-    Write-Host $(if ($isEN) { "  [*] [13/50] Disabling SMB Signing Requirement (Fix Win 11 Access)..." } else { "  [*] [13/50] Mematikan Wajib SMB Signing (Fix Windows 11 Gagal Konek)..." }) -ForegroundColor Cyan
-    Fix-SMBSigning
-
-    Write-Host $(if ($isEN) { "  [*] [14/50] Enforcing Modern SMB2/SMB3 Compatibility & Provider Order..." } else { "  [*] [14/50] Memastikan Kompatibilitas Modern SMB2/SMB3 & Urutan Provider..." }) -ForegroundColor Cyan
-    Fix-ModernSMB
-    Fix-ProviderOrder
-
-    Write-Host $(if ($isEN) { "  [*] [15/50] Enforcing RPC via Named Pipes & TCP Pathways..." } else { "  [*] [15/50] Mengaktifkan RPC via Named Pipes & TCP..." }) -ForegroundColor Cyan
-    Fix-NamedPipes
-
-    Write-Host $(if ($isEN) { "  [*] [16/50] Disabling Client-Side Rendering (CSR)..." } else { "  [*] [16/50] Mematikan Client-Side Rendering (CSR)..." }) -ForegroundColor Cyan
-    Fix-CSR
-
-    Write-Host $(if ($isEN) { "  [*] [17/50] Disabling Print Driver Isolation Policy..." } else { "  [*] [17/50] Mematikan Isolasi Driver Printer..." }) -ForegroundColor Cyan
-    try {
-        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name IsolationPolicy -Value 0 -Type DWord -Force
-    }
-    catch {}
-
-    Write-Host $(if ($isEN) { "  [*] [18/50] Starting Discovery Services (mDNS, WSD, NetBIOS)..." } else { "  [*] [18/50] Mengaktifkan Layanan Penemuan Jaringan (mDNS, WSD, NetBIOS)..." }) -ForegroundColor Cyan
-    Fix-mDNS
-    Fix-NetworkServices
-
-    Write-Host $(if ($isEN) { "  [*] [19/50] Configuring Windows Firewall Rules for File & Printer Sharing..." } else { "  [*] [19/50] Membuka Akses Firewall untuk Printer & Berbagi Berkas..." }) -ForegroundColor Cyan
-    Open-Firewall
-    Fix-WSDFirewall
-
-    Write-Host $(if ($isEN) { "  [*] [20/50] Opening SMB Guest Access & Dropping Anonymous Blocks..." } else { "  [*] [20/50] Membuka Akses SMB Guest & Anonymous..." }) -ForegroundColor Cyan
-    Enable-SMBGuest
-
-    Write-Host $(if ($isEN) { "  [*] [21/50] Disabling Password Protected Network Sharing..." } else { "  [*] [21/50] Mematikan Berbagi Berproteksi Password..." }) -ForegroundColor Cyan
-    Disable-PasswordSharing
-
-    Write-Host $(if ($isEN) { "  [*] [22/50] Aligning LSA Protection, NTLMv2 & Credential Guard..." } else { "  [*] [22/50] Menyelaraskan Proteksi LSA, Otentikasi NTLMv2 & Credential Guard..." }) -ForegroundColor Cyan
-    Fix-LSAProtection
-    Fix-NTLMv2
-    Fix-CredentialGuard
-
-    Write-Host $(if ($isEN) { "  [*] [23/50] Bypassing Smart App Control (SAC) Driver Block..." } else { "  [*] [23/50] Mengatasi Pembatasan Smart App Control (SAC)..." }) -ForegroundColor Cyan
-    Fix-SAC
-
-    Write-Host $(if ($isEN) { "  [*] [24/50] Initializing IPP & Mopria Print Sharing Foundation..." } else { "  [*] [24/50] Menyiapkan Fondasi Berbagi IPP & Mopria..." }) -ForegroundColor Cyan
-    Fix-IPPSharing
-
-    Write-Host $(if ($isEN) { "  [*] [25/50] Disabling WPP (Allowing Legacy Network Printer Drivers)..." } else { "  [*] [25/50] Menonaktifkan WPP untuk Mengizinkan Driver Jaringan..." }) -ForegroundColor Cyan
-    try {
-        $wppKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"
-        if (-not (Test-Path $wppKey)) { New-Item -Path $wppKey -Force | Out-Null }
-        Set-SafeReg -Path $wppKey -Name Enabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-    }
-    catch {}
-
-    Write-Host $(if ($isEN) { "  [*] [26/50] Configuring RDP Printer Redirection & LPD Protocols..." } else { "  [*] [26/50] Menyesuaikan Protokol Printer RDP & LPD..." }) -ForegroundColor Cyan
-    Fix-RDPPrinter
-    Manage-LPR
-
-    Write-Host $(if ($isEN) { "  [*] [27/50] Forcing Network Connection Profiles to Private Mode..." } else { "  [*] [27/50] Mengubah Kategori Jaringan ke Mode Private..." }) -ForegroundColor Cyan
-    Set-NetworkPrivate
-    Disable-FastStartup
-
-    Write-Host $(if ($isEN) { "  [*] [28/50] Deprioritizing Hyper-V / WSL Virtual Network Adapters..." } else { "  [*] [28/50] Menyesuaikan Prioritas Adaptor Jaringan Virtual Hyper-V..." }) -ForegroundColor Cyan
-    Fix-HyperVConflict
-
-    Write-Host $(if ($isEN) { "  [*] [29/50] Flushing DNS Cache & Refreshing Network Tables..." } else { "  [*] [29/50] Membersihkan Cache DNS & Tabel Resolusi Jaringan..." }) -ForegroundColor Cyan
-    Reset-Network
-
-    Write-Host $(if ($isEN) { "  [*] [30/50] Stopping Print Spooler Service..." } else { "  [*] [30/50] Menghentikan Sementara Layanan Spooler..." }) -ForegroundColor Cyan
-    Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-
-    Write-Host $(if ($isEN) { "  [*] [31/50] Configuring Spooler Auto-Restart on Failure..." } else { "  [*] [31/50] Mengatur Pemulihan Otomatis Spooler Saat Crash..." }) -ForegroundColor Cyan
-    Set-SpoolerRecovery
-
-    Write-Host $(if ($isEN) { "  [*] [32/50] Purging Stale Spooler Dependencies (http & RPCSS)..." } else { "  [*] [32/50] Membersihkan Dependensi Layanan Spooler (http & RPCSS)..." }) -ForegroundColor Cyan
-    Reset-SpoolerDependency
-
-    Write-Host $(if ($isEN) { "  [*] [33/50] Resetting PRINTERS Folder Permissions (Universal SID)..." } else { "  [*] [33/50] Mereset Hak Akses Folder Antrean Cetak PRINTERS..." }) -ForegroundColor Cyan
-    Reset-SpoolerPerm
-
-    Write-Host $(if ($isEN) { "  [*] [34/50] Purging Stale Spooler Queue & Splwow64 Handles..." } else { "  [*] [34/50] Membersihkan Antrean Spooler yang Menumpuk..." }) -ForegroundColor Cyan
-    Reset-Spooler
-
-    Write-Host $(if ($isEN) { "  [*] [35/50] Bypassing AppContainer Loopback for Edge & UWP Apps..." } else { "  [*] [35/50] Menyesuaikan Izin Loopback Aplikasi Windows & Edge..." }) -ForegroundColor Cyan
-    Fix-UWPPrinting
-
-    Write-Host $(if ($isEN) { "  [*] [36/50] Applying Advanced Point & Print Elevation Overrides..." } else { "  [*] [36/50] Menerapkan Override Kebijakan Point and Print..." }) -ForegroundColor Cyan
-    Fix-AdvancedPointAndPrint
-
-    Write-Host $(if ($isEN) { "  [*] [37/50] Auditing Spooler Crash Auto-Recovery Configuration..." } else { "  [*] [37/50] Memeriksa Konfigurasi Pemulihan Otomatis Spooler..." }) -ForegroundColor Cyan
-    Test-SpoolerRecovery
-
-    Write-Host $(if ($isEN) { "  [*] [38/50] Restarting Background Intelligent Transfer Service (BITS)..." } else { "  [*] [38/50] Merestart Layanan Transfer Berkas Latar Belakang (BITS)..." }) -ForegroundColor Cyan
-    Manage-BITS
-
-    Write-Host $(if ($isEN) { "  [*] [39/50] Verifying Spooler Status..." } else { "  [*] [39/50] Memastikan Layanan Spooler Berjalan Normal..." }) -ForegroundColor Cyan
-    if ((Get-Service spooler).Status -ne 'Running') { Start-Service spooler -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
-    Write-Host $(if ($isEN) { "  [+] Print Spooler validated operational." } else { "  [+] Layanan Spooler aktif dan terverifikasi normal." }) -ForegroundColor Green
-
-    Write-Host $(if ($isEN) { "  [*] [40/50] Purging Kerberos Ticket Cache..." } else { "  [*] [40/50] Membersihkan Tiket Otentikasi Kerberos..." }) -ForegroundColor Cyan
-    try { $LASTEXITCODE = 0; klist purge > $null 2>&1 } catch {}
-
-    Write-Host $(if ($isEN) { "  [*] [41/50] Validating System Diagnostic Service (WdiSystemHost)..." } else { "  [*] [41/50] Memeriksa Layanan Diagnostik Sistem (WdiSystemHost)..." }) -ForegroundColor Cyan
-    try {
-        $wdi = Get-Service WdiSystemHost -ErrorAction SilentlyContinue
-        if ($wdi -and $wdi.Status -ne 'Running') { Start-Service WdiSystemHost -ErrorAction SilentlyContinue }
-    } catch {}
-
-    Write-Host $(if ($isEN) { "  [*] [42/50] Registering Multicast DNS..." } else { "  [*] [42/50] Mendaftarkan Ulang DNS Multicast..." }) -ForegroundColor Cyan
-    try { $LASTEXITCODE = 0; ipconfig /registerdns > $null 2>&1 } catch {}
-
-    Write-Host $(if ($isEN) { "  [*] [43/50] Generating System Restore Point..." } else { "  [*] [43/50] Membuat Titik Pemulihan Sistem (Restore Point)..." }) -ForegroundColor Cyan
-    Create-RestorePoint
-
-    Write-Host $(if ($isEN) { "  [*] [44/50] Scanning & Optimizing V4 Print Class Drivers..." } else { "  [*] [44/50] Memeriksa & Mengoptimalkan Driver Printer Kelas V4..." }) -ForegroundColor Cyan
-    Fix-V4ClassDriver -NoBanner
-
-    Write-Host $(if ($isEN) { "  [*] [45/50] Configuring NullSessionPipes & Anonymous Spooler Access..." } else { "  [*] [45/50] Mengonfigurasi Akses NullSessionPipes & Berbagi Spooler..." }) -ForegroundColor Cyan
-    Fix-NullSessionPipes
-
-    Write-Host $(if ($isEN) { "  [*] [46/50] Flushing ARP Cache & NetBIOS Name Resolution Tables..." } else { "  [*] [46/50] Membersihkan Cache ARP & Tabel Resolusi Nama NetBIOS..." }) -ForegroundColor Cyan
-    Reset-ArpAndRouteTable
-
-    Write-Host $(if ($isEN) { "  [*] [47/50] Enforcing Spooler Remote RPC Endpoint Policy..." } else { "  [*] [47/50] Mengizinkan Kebijakan Endpoint RPC Jarak Jauh Spooler..." }) -ForegroundColor Cyan
-    Fix-RemoteSpoolerRpcEndpoint
-
-    Write-Host $(if ($isEN) { "  [*] [48/50] Sanitizing Printer Share Names (Removing illegal characters)..." } else { "  [*] [48/50] Merapikan Nama Share Printer dari Karakter Ilegal..." }) -ForegroundColor Cyan
-    Sanitize-PrinterShareName -NoBanner
-
-    Write-Host $(if ($isEN) { "  [*] [49/50] Deploying Post-Update Auto-Reapply Scheduled Task..." } else { "  [*] [49/50] Memasang Tugas Pemulihan Otomatis Paska Update Windows..." }) -ForegroundColor Cyan
-    Set-PostPatchTuesdayTask
-
-    Write-Host $(if ($isEN) { "  [*] [50/50] Parsing PrintService Event Log & Final Spooler Validation..." } else { "  [*] [50/50] Menganalisis Log Peristiwa Cetak & Validasi Akhir Spooler..." }) -ForegroundColor Cyan
-    Parse-PrintEventLog -NoBanner
-    $sp = Get-Service spooler -ErrorAction SilentlyContinue
-    if ($sp -and $sp.Status -ne 'Running') { Start-Service spooler -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null }
-    Write-Host $(if ($isEN) { "  [+] All validations passed. Print Spooler running smoothly." } else { "  [+] Seluruh validasi selesai. Layanan Spooler berjalan sempurna." }) -ForegroundColor Green
 
     Write-Log $(if ($isEN) { "ALLFIX CONCLUDED" } else { "ALLFIX SELESAI" }) -Type "SUCCESS" -NoConsole
 
@@ -5018,67 +5439,96 @@ function Extreme-25H2 {
     Write-Host $(if ($isEN) { "  [*] Running all automated fixes..." } else { "  [*] Menjalankan seluruh rangkaian perbaikan secara otomatis..." }) -ForegroundColor Cyan
 
     Write-Log $(if ($isEN) { "Run Extreme Fix 24H2/25H2/26H2" } else { "Menjalankan Solusi Khusus Windows 11 24H2/25H2/26H2" }) -Type "INFO" -NoConsole
-
-    Write-Host $(if ($isEN) { "  [*] Securing Registry Backup..." } else { "  [*] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
-    Backup-Registry
-
-    Write-Host $(if ($isEN) { "  [*] Flushing GPO cache before applying fixes..." } else { "  [*] Menyegarkan cache Group Policy sebelum perbaikan..." }) -ForegroundColor Cyan
-    try { $LASTEXITCODE = 0; gpupdate /force > $null 2>&1 } catch {}
-
-    Fix-Deep0x00000709
-    Optimize-HostPrinters
-    Fix-CrossSignedDriverPolicy
-    Fix-HKCU-PrinterKeyPerms
-    Set-PostPatchTuesdayTask
-
-    Fix-UACTokenFilter
-    Fix-LSAProtection
-    Fix-NTLMv2
-    Fix-SMBSigning
-    Fix-ProviderOrder
-    Fix-SAC
-    Fix-IPPSharing
-    Fix-AdvancedPointAndPrint
-
-    Fix-mDNS
-    Set-NetworkPrivate
-    Disable-FastStartup
-    Reset-SpoolerDependency
-    Fix-UWPPrinting
-    Enable-SMBGuest
-    Disable-PasswordSharing
-    Fix-WSDFirewall
-    Fix-Network0x00000040
-    Fix-DriverCopy0x00000002
-    Fix-RpcBitness0x0000007e
-    Fix-RDPPrinter
-    Fix-CredentialGuard
-    Fix-V4ClassDriver -NoBanner
-    Fix-RemoteSpoolerRpcEndpoint
-    Fix-NullSessionPipes
-    Sanitize-PrinterShareName -NoBanner
-
-    try {
-        $wppKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"
-        if (-not (Test-Path $wppKey)) { New-Item -Path $wppKey -Force | Out-Null }
-        Set-SafeReg -Path $wppKey -Name Enabled -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name DnsOnWire -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-        Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name DisableStrictNameChecking -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-        $lsaMsv = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"
-        if (-not (Test-Path $lsaMsv)) { New-Item -Path $lsaMsv -Force | Out-Null }
-        Set-SafeReg -Path $lsaMsv -Name NtlmMinClientSec -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-        Set-SafeReg -Path $lsaMsv -Name NtlmMinServerSec -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+    $model = Get-LocalSharingModel
+    if ($model.Mode -eq 'GuestOnly') {
+        Write-Log $model.Status -Type "WARNING"
+        Write-Log $model.Action -Type "WARNING"
     }
-    catch {}
 
+    $prevDefer = $script:DeferSpoolerRestart
+    $script:DeferSpoolerRestart = $true
     try {
-        $LASTEXITCODE = 0; cmdkey /list | Select-String $env:COMPUTERNAME | ForEach-Object { $t = ($_.ToString() -replace '(?i)^\s*Target:\s*', '').Trim(); if ($t) { cmdkey /delete:"$t" > $null 2>&1 } }
-        $LASTEXITCODE = 0; klist purge > $null 2>&1
-        $LASTEXITCODE = 0; ipconfig /flushdns > $null 2>&1
-        $LASTEXITCODE = 0; nbtstat -RR > $null 2>&1
-        try { & net.exe use * /delete /y > $null 2>&1 } catch {}
+        Write-Host $(if ($isEN) { "  [*] Securing Registry Backup..." } else { "  [*] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
+        Backup-Registry
+
+        Write-Host $(if ($isEN) { "  [*] Flushing GPO cache before applying fixes (gpupdate /force /wait:0)..." } else { "  [*] Menyegarkan cache Group Policy sebelum perbaikan (gpupdate /force /wait:0)..." }) -ForegroundColor Cyan
+        [void](Invoke-TimedNativeCommand -FilePath "gpupdate.exe" -Arguments "/force /wait:0" -TimeoutMs 15000)
+
+        Fix-Deep0x00000709 -SkipPointAndPrint
+        Optimize-HostPrinters
+        Fix-CrossSignedDriverPolicy
+        Fix-HKCU-PrinterKeyPerms
+        Set-PostPatchTuesdayTask
+
+        Fix-UACTokenFilter
+        Fix-LSAProtection
+        Fix-NTLMv2
+        Fix-SMBSigning
+        Fix-ProviderOrder
+        Fix-SAC
+        Fix-IPPSharing
+        Fix-AdvancedPointAndPrint
+
+        Fix-mDNS
+        Set-NetworkPrivate
+        Disable-FastStartup
+        Reset-SpoolerDependency
+        Fix-UWPPrinting
+        Enable-SMBGuest
+        Disable-PasswordSharing
+        Open-Firewall
+        Fix-WSDFirewall
+        Fix-Network0x00000040
+        Fix-DriverCopy0x00000002
+        Fix-RpcBitness0x0000007e
+        Fix-RDPPrinter
+        Fix-CredentialGuard
+        Fix-V4ClassDriver -NoBanner
+        Fix-RemoteSpoolerRpcEndpoint
+        Fix-NullSessionPipes
+        Sanitize-PrinterShareName -NoBanner
+
+        try {
+            $polPrinters = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
+            if (-not (Test-Path $polPrinters)) { New-Item -Path $polPrinters -Force | Out-Null }
+            Set-SafeReg -Path $polPrinters -Name PrintDriverIsolationExecutionPolicy -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+
+            $wppKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"
+            if (-not (Test-Path $wppKey)) { New-Item -Path $wppKey -Force | Out-Null }
+            Set-SafeReg -Path $wppKey -Name WindowsProtectedPrintMode -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+            Remove-SafeReg -Path $wppKey -Name WindowsProtectedPrintGroupPolicyState
+
+            Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name DnsOnWire -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+            Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name DisableStrictNameChecking -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
+            $lsaMsv = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"
+            if (-not (Test-Path $lsaMsv)) { New-Item -Path $lsaMsv -Force | Out-Null }
+            Set-SafeReg -Path $lsaMsv -Name NtlmMinClientSec -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+            Set-SafeReg -Path $lsaMsv -Name NtlmMinServerSec -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
+        }
+        catch {}
+
+        try {
+            $ckRes = Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "/list" -TimeoutMs 8000
+            if (-not $ckRes.TimedOut -and $ckRes.StdOut) {
+                $ckRes.StdOut -split "`r?`n" | Select-String -Pattern $env:COMPUTERNAME -SimpleMatch | ForEach-Object {
+                    $t = ($_.ToString() -replace '(?i)^\s*Target:\s*', '').Trim()
+                    if ($t) {
+                        $safeT = $t -replace '"', '\"'
+                        [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "`"/delete:$safeT`"" -TimeoutMs 8000)
+                    }
+                }
+            }
+            [void](Invoke-TimedNativeCommand -FilePath "klist.exe" -Arguments "purge" -TimeoutMs 8000)
+            [void](Invoke-TimedNativeCommand -FilePath "ipconfig.exe" -Arguments "/flushdns" -TimeoutMs 10000)
+            [void](Invoke-TimedNativeCommand -FilePath "nbtstat.exe" -Arguments "-RR" -TimeoutMs 10000)
+            [void](Invoke-TimedNativeCommand -FilePath "net.exe" -Arguments "use * /delete /y" -TimeoutMs 10000)
+        }
+        catch {}
+
+        [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
+    } finally {
+        $script:DeferSpoolerRestart = $prevDefer
     }
-    catch {}
 
     Write-Log $(if ($isEN) { "Extreme Path completed!" } else { "Perbaikan Mendalam Windows 11 Selesai!" }) -Type "SUCCESS" -NoConsole
     Write-Host $(if ($isEN) { "  [+] Extreme security changes completed. System reboot is recommended." } else { "  [+] Konfigurasi keamanan Windows 11 berhasil disesuaikan. Disarankan merestart komputer." }) -ForegroundColor Green
@@ -5127,9 +5577,9 @@ function Show-Help {
         '2'  = @("Perbaiki Error 0x00000709 / 0x00000006 (Point and Print / Invalid Handle)", "Menerapkan perbaikan bertingkat: Named Pipes RPC, bypass otentikasi, pembersihan ghost connection HKCU, dan override Point and Print.", "Error persisten 0x00000709 atau 0x00000006 (ERROR_INVALID_HANDLE) saat menyambung printer sharing di Windows 11. Perlu dijalankan juga di PC Server/Host.")
         '3'  = @("Bypass Error 0x00000bc4 (Printer Tidak Ditemukan)", "Memaksa protokol RPC menggunakan Named Pipes agar printer sharing dapat ditemukan.", "Muncul pesan 'No printers were found' padahal jaringan normal.")
         '4'  = @("Perbaiki Error 0x80070035 (Jalur Jaringan Tidak Ditemukan)", "Mengotomatiskan layanan fdPHost, FDResPub, SSDPSRV, dan upnphost agar PC terdeteksi di Network.", "Komputer target tidak muncul di jaringan atau muncul error 'The network path was not found'.")
-        '5'  = @("Matikan Client-Side Rendering (Error 0x000006d1)", "Mengaktifkan DisableClientSideRendering di registri agar proses rendering ditangani oleh server.", "Pekerjaan cetak gagal karena masalah rendering driver di sisi client.")
+        '5'  = @("Selaraskan Client-Side Rendering (Error 0x000006d1)", "Menyetel ForceCSREMFDespooling=0, menghapus DisableClientSideRendering, dan menyetel RemovePrintersAtLogoff=0 agar rendering Host dan Client selaras.", "Pekerjaan cetak gagal karena masalah rendering driver di sisi client.")
         '6'  = @("Perbaiki Error 0x80070005 (Reset Izin ACL Spooler)", "Mereset hak akses direktori Spool\Printers ke standar menggunakan icacls dengan SID S-1-1-0 (Semua Pengguna).", "Muncul error 'Access Denied' saat mencetak.")
-        '7'  = @("Perbaiki Error 0x00000040 (Jaringan Tidak Tersedia / KeepConn)", "Memperbaiki registri PrintProcessor dan Ports agar koneksi sharing tetap terjaga.", "Muncul pesan error 'Network is unavailable' saat mengakses printer.")
+        '7'  = @("Perbaiki Error 0x00000040 (Jaringan Tidak Tersedia / KeepConn)", "Mengatur KeepConn=65535, mengaktifkan NetBIOS over TCP/IP, serta menonaktifkan penghemat daya NIC (EEE/Green Ethernet) agar koneksi printer tidak terputus.", "Muncul pesan error 'Network is unavailable' saat mengakses printer.")
         '8'  = @("Perbaiki Error 0x00000002 (Kebijakan Salin Driver / CopyFilesPolicy)", "Mengatur CopyFilesPolicy agar client diizinkan mengunduh dan menyalin driver dari komputer host.", "Gagal mengkloning berkas driver printer dari server.")
         '9'  = @("Perbaiki Error 0x0000007e (Ketidakcocokan Bitness Driver RPC)", "Menyelaraskan registri untuk komunikasi lintas arsitektur 32-bit dan 64-bit.", "Ketidakcocokan versi driver 32-bit vs 64-bit antar-komputer.")
         '10' = @("Segarkan Cache Jaringan & DNS", "Membersihkan cache DNS, meregistrasi ulang DNS, menyegarkan NetBIOS, dan membersihkan sesi SMB basi secara aman tanpa mereset tumpukan kernel.", "Koneksi jaringan tidak stabil, latency tinggi, atau IP nyangkut.")
@@ -5141,29 +5591,29 @@ function Show-Help {
         '16' = @("Matikan Wajib SMB Signing (Fix Windows 11 Gagal Konek)", "Mematikan RequireSecuritySignature pada klien dan server SMB.", "Windows 11 24H2+ gagal mengakses printer sharing atau NAS kantor.")
         '17' = @("Pastikan Topologi Modern SMB2/SMB3 Aktif", "Memastikan protokol aman SMB2 dan SMB3 berjalan optimal.", "Menjaga stabilitas dan kecepatan transfer data sharing.")
         '18' = @("Prioritaskan SMB dalam Urutan Provider Jaringan", "Menempatkan LanmanWorkstation di urutan teratas provider jaringan.", "Koneksi sharing terasa sangat lambat atau loading lama.")
-        '19' = @("Matikan Tumpukan Protokol IPv6", "Menonaktifkan IPv6 via registri dan konfigurasi adaptor netsh.", "Routing IPv6 mengganggu pencarian perangkat di LAN kantor yang murni IPv4.")
+        '19' = @("Prioritaskan IPv4 di Atas IPv6 (DisabledComponents 0x20)", "Menyetel DisabledComponents=0x20 pada Tcpip6 agar Windows memprioritaskan IPv4 tanpa merusak komponen inti yang membutuhkan IPv6.", "Routing IPv6 mengganggu pencarian perangkat di LAN kantor yang murni IPv4.")
         '20' = @("Aktifkan Protokol Penemuan mDNS & LLMNR", "Mengaktifkan resolusi nama Multicast DNS dan LLMNR.", "Printer tidak dapat ditemukan menggunakan nama komputer / hostname.")
         '21' = @("Buka Port Firewall WSD (Port UDP 3702)", "Membuka port 3702 pada firewall khusus protokol Web Services Discovery.", "Penemuan printer WSD terhalang oleh firewall.")
         '22' = @("Pasang Fondasi Berbagi IPP & Mopria", "Mengaktifkan fitur Windows Internet Printing Protocol dan standar Mopria.", "Dibutuhkan oleh printer jaringan generasi modern berbasis IPP.")
-        '23' = @("Atasi Konflik Adaptor Virtual Hyper-V / WSL", "Mematikan binding printer sharing pada switch virtual internal.", "Switch virtual Hyper-V/WSL mengacaukan rute deteksi printer LAN.")
+        '23' = @("Atasi Konflik Adaptor Virtual Hyper-V / WSL", "Menaikkan InterfaceMetric adaptor virtual Hyper-V/WSL/vEthernet ke 5000 agar prioritas rute jaringan jatuh ke LAN/Wi-Fi fisik.", "Switch virtual Hyper-V/WSL mengacaukan rute deteksi printer LAN.")
         '24' = @("Pasang Fitur Protokol Legacy LPR/LPD", "Mengaktifkan monitor port LPR dan layanan cetak LPD bawaan Windows.", "Diperlukan untuk printer jaringan lama berbasis antrean Unix/LPR.")
         '25' = @("Pindai & Temukan Printer Aktif di Komputer Target", "Memindai dan mendaftarkan seluruh printer yang sedang di-share pada PC target.", "Mencari nama share printer yang tepat pada komputer tujuan.")
         '26' = @("Ubah Port Printer dari WSD ke Standar TCP/IP", "Mendeteksi printer berport WSD dan memindahkannya ke port IP stabil.", "Printer sering hilang atau tiba-tiba offline karena bug penemuan WSD.")
-        '27' = @("Bersihkan Soket Koneksi Jaringan yang Nyangkut", "Merestart layanan workstation/server dan membersihkan sesi port 445/135 yang menggantung.", "Koneksi printer terblokir setelah perubahan IP atau disconnect VPN.")
+        '27' = @("Bersihkan Soket Koneksi Jaringan yang Nyangkut", "Menyegarkan cache DNS, NetBIOS, dan memutus sesi SMB lama tanpa merestart layanan inti.", "Koneksi printer terblokir setelah perubahan IP atau disconnect VPN.")
         '28' = @("Penjaga Profil Jaringan Otomatis (Rescue Network Profile)", "Memastikan status jaringan tetap Private dan memasang watchdog pencegah kembali ke Public.", "Profil jaringan sering otomatis berubah menjadi Public setelah restart.")
         '29' = @("Tambah Port Printer Standar TCP/IP Secara Manual", "Membuat port TCP/IP baru menggunakan skrip WMI.", "Menghubungkan printer jaringan melalui alamat IP statis.")
         '30' = @("Aktifkan Penemuan Printer WSD (Web Services on Devices)", "Mengaktifkan dan menjalankan layanan penemuan WSD (fdPHost, FDResPub, SSDPSRV) agar printer jaringan terdeteksi.", "Printer jaringan WSD/modern tidak muncul di daftar pencarian.")
         '31' = @("Reset Layanan Spooler & Bersihkan Antrean Cetak", "Menghentikan spooler, menghapus antrean macet di folder PRINTERS, dan menyalakan kembali.", "Antrean cetak macet total dan dokumen tidak mau keluar.")
         '32' = @("Restart Layanan Sistem RPC & DCOM", "Memeriksa dan merestart layanan inti RpcSs dan DcomLaunch.", "Muncul pesan error 'RPC server is unavailable'.")
-        '33' = @("Restart Spooler Komputer Lain dari Jarak Jauh (Remote)", "Mengeksekusi perintah restart spooler pada komputer remote via PowerShell WinRM/DCOM.", "Spooler di komputer server printer hang tanpa harus datang langsung ke lokasi.")
+        '33' = @("Restart Spooler Komputer Lain dari Jarak Jauh (Remote)", "Mengeksekusi perintah stop/start layanan Spooler di komputer remote melalui SCM/RPC (sc.exe \\\\target).", "Spooler di komputer server printer hang tanpa harus datang langsung ke lokasi.")
         '34' = @("Atur Pemulihan Otomatis Spooler Saat Terjadi Crash", "Mengonfigurasi layanan agar otomatis restart saat mengalami kegagalan tak terduga.", "Layanan spooler sering mati mendadak saat mencetak dokumen tertentu.")
         '35' = @("Bersihkan Dependensi Usang Layanan Spooler", "Mengembalikan parameter DependOnService ke standar aman (RPCSS, http).", "Layanan Spooler tidak mau start padahal RPC berjalan normal.")
         '36' = @("Pasang Pemantau Spooler Otomatis (Watchdog Tiap 5 Menit)", "Mendaftarkan tugas terjadwal untuk memeriksa dan menyalakan spooler jika mendadak mati.", "Menjamin ketersediaan pencetakan di PC server kantor tanpa downtime.")
         '37' = @("Hapus Bersih Berkas Antrean Cetak yang Rusak (.shd/.spl)", "Menghentikan paksa proses cetak dan membuang file spooler yang mengunci.", "Dokumen macet di antrean dan tidak bisa di-cancel secara normal.")
         '38' = @("Reset Registri Dependensi Spooler ke Bawaan Pabrik", "Mereset kunci DependOnService langsung di registry HKLM.", "Spooler tetap mogok jalan bahkan setelah komputer direstart.")
         '39' = @("Buka Manajemen Driver Windows (Print Server Properties)", "Membuka jendela GUI Properti Server Cetak untuk mengelola driver terpasang.", "Memeriksa, menambah, atau menghapus driver printer sistem.")
-        '40' = @("Matikan Isolasi Driver Printer", "Menonaktifkan IsolationPolicy agar driver berjalan di proses spooler utama.", "Mengatasi spooler crash mendadak akibat konflik isolasi driver pihak ketiga.")
-        '41' = @("Perbaiki Driver Printer Kelas Universal V4", "Memindai file PrintConfig.dll yang korup dan mendaftarkan ulang DriverStore.", "Printer berdriver V4 tiba-tiba tidak bisa mencetak atau menghasilkan teks acak.")
+        '40' = @("Matikan Isolasi Driver Printer", "Menyetel PrintDriverIsolationExecutionPolicy=0 di Policies\Windows NT\Printers agar driver berjalan di proses spooler utama.", "Mengatasi spooler crash mendadak akibat konflik isolasi driver pihak ketiga.")
+        '41' = @("Perbaiki Driver Printer Kelas Universal V4", "Memindai driver V4 dengan InfPath kosong atau ConfigFile korup di luar DriverStore lalu mendaftarkan ulang paket driver via pnputil.", "Printer berdriver V4 tiba-tiba tidak bisa mencetak atau menghasilkan teks acak.")
         '42' = @("Ganti Mode Render Driver (PCL vs PostScript)", "Mengubah mode penerjemahan cetak antara PCL dan PostScript.", "Printer mengeluarkan kertas terus-menerus dengan karakter simbol aneh.")
         '43' = @("Bersihkan Driver Usang & Rusak dari Sistem (Driver Sweeper)", "Memindai DriverStore via pnputil dan menghapus paket driver printer yang tertinggal.", "Gagal menginstal driver baru karena terbentur sisa driver lama.")
         '44' = @("Hentikan Paksa Proses Driver yang Mengunci ('Driver is in use')", "Menghentikan paksa PrintIsolationHost, splwow64, dan pipeline agar file driver terlepas.", "Windows menolak menghapus driver karena dianggap masih digunakan.")
@@ -5175,10 +5625,10 @@ function Show-Help {
         '50' = @("Kunci Printer Default Permanen", "Mematikan fitur Windows yang mengubah printer default secara otomatis berdasarkan lokasi.", "Printer default sering berubah sendiri tanpa izin.")
         '51' = @("Paksa Setel Printer Default via Registri", "Menetapkan printer default langsung melalui kunci registri pengguna saat ini (HKCU).", "Gagal menetapkan printer default melalui menu Settings Windows.")
         '52' = @("Perbaiki Pengalihan Printer pada Remote Desktop (RDP)", "Mengaktifkan pengalihan printer lokal pada registri Terminal Services RDP.", "Saat login ke RDP, printer kantor lokal tidak muncul di sesi remote.")
-        '53' = @("Rapikan Nama Share Printer dari Karakter Ilegal", "Memindai nama share printer dan mengganti spasi atau simbol terlarang dengan tanda hubung.", "Komputer lain gagal terhubung karena nama printer share terlalu panjang atau berkarakter aneh.")
+        '53' = @("Rapikan Nama Share Printer dari Karakter Ilegal", "Memindai nama share printer dan mengganti spasi atau simbol terlarang dengan garis bawah (_).", "Komputer lain gagal terhubung karena nama printer share terlalu panjang atau berkarakter aneh.")
         '54' = @("Longgarkan Proteksi Keamanan LSA (Legacy Auth)", "Menonaktifkan RunAsPPL pada registri LSA agar otentikasi sharing lawas diizinkan.", "Gagal login sharing printer akibat proteksi LSA Windows 11 yang terlalu ketat.")
         '55' = @("Bypass Blokir Driver oleh Smart App Control (SAC)", "Menyesuaikan kebijakan VerifiedAndReputablePolicyState.", "Windows 11 memblokir penginstalan driver printer pihak ketiga.")
-        '56' = @("Bypass Pembatasan Driver Point and Print (Elevation Override)", "Menerapkan wildcard (*) pada ServerList dan melewati proteksi PrintNightmare.", "Muncul pesan 'Check Printer Name' atau 'Access Denied' saat mengunduh driver dari host.")
+        '56' = @("Bypass Pembatasan Driver Point and Print (Elevation Override)", "Menghapus entri ServerList wildcard yang salah, membuka pembatasan Workgroup, dan melewati prompt elevasi PrintNightmare.", "Muncul pesan 'Check Printer Name' atau 'Access Denied' saat mengunduh driver dari host.")
         '57' = @("Bypass Pembatasan Token Jaringan UAC Administrator", "Mengatur LocalAccountTokenFilterPolicy = 1 di registri.", "Akses remote administrasi printer antar-komputer Workgroup gagal karena filter UAC.")
         '58' = @("Selaraskan Respon Otentikasi NTLMv2", "Mengatur LmCompatibilityLevel secara tepat ke level NTLMv2.", "Pesan 'Access Denied' saat login antar-versi Windows atau NAS yang berbeda.")
         '59' = @("Kelola Windows Protected Print / WPP (Mode Proteksi Driver)", "Menonaktifkan fitur WPP Windows 11 yang melarang driver v3 pihak ketiga.", "Printer tidak bisa diinstal karena Windows 11 memaksa driver standar Mopria saja.")
@@ -5186,13 +5636,13 @@ function Show-Help {
         '61' = @("Bersihkan Kredensial Usang dari Windows Vault", "Menghapus data login komputer target yang tersimpan lama di vault via cmdkey.", "Password di komputer host sudah diganti tetapi komputer client masih memakai sandi lama.")
         '62' = @("Bypass Pemblokiran NTLM oleh Credential Guard", "Menyesuaikan flag LsaCfgFlags pada registri Credential Guard.", "Lingkungan kerja yang mengaktifkan Credential Guard sehingga NTLM diblokir.")
         '63' = @("Terapkan Kredensial Login ke Semua Profil Pengguna", "Memasang tugas RunOnce ke seluruh profil pengguna Windows via pemuatan NTUSER.DAT.", "PC kantor yang digunakan bergantian oleh banyak user lokal (multi-user).")
-        '64' = @("Cadangkan Registri Printer & Jaringan (Backup Registry)", "Mengekspor cabang registri Print, Policies, dan Jaringan ke C:\WindowsPrinterSharingFixBackup.", "SANGAT DISARANKAN dijalankan pertama kali sebelum melakukan perbaikan apapun!")
+        '64' = @("Cadangkan Registri Printer & Jaringan (Backup Registry)", "Mengekspor 7 cabang registri (Print, Policies, LanmanWorkstation, LanmanServer, LSA, HKCU Printers, dan Policies System) ke $script:backupDir.", "SANGAT DISARANKAN dijalankan pertama kali sebelum melakukan perbaikan apapun!")
         '65' = @("Pulihkan Registri dari Cadangan (Rollback Registry)", "Mengimpor kembali berkas .reg cadangan yang pernah dibuat sebelumnya.", "Mengembalikan pengaturan sistem jika terjadi masalah setelah perbaikan.")
         '66' = @("Buat Titik Pemulihan Sistem (System Restore Point)", "Membuat System Restore Point Windows untuk perlindungan menyeluruh sistem.", "Langkah pengamanan sebelum melakukan perubahan besar pada sistem operasi.")
         '67' = @("Pindai & Perbaiki Kerusakan Berkas Sistem (SFC & DISM)", "Menjalankan sfc /scannow dan DISM RestoreHealth untuk memperbaiki file Windows yang rusak.", "Sistem sering error aneh, blue screen, atau mengalami kerusakan file sistem.")
         '68' = @("Restart Layanan Transfer Berkas Latar Belakang (BITS)", "Merestart Background Intelligent Transfer Service.", "Driver printer gagal terunduh secara otomatis dari jaringan.")
         '69' = @("Kelola Pembaruan Windows & Blokir Update Perusak Printer", "Alat untuk menjeda update, mencopot patch bermasalah, atau mencegah update mereset setting.", "Mencegah Windows Update merusak kembali setelan sharing printer yang sudah normal.")
-        '70' = @("Jalankan Troubleshooter Printer Bawaan Windows", "Membuka alat pemecah masalah cetak resmi Windows (msdt).", "Langkah pemeriksaan diagnostik awal bawaan sistem.")
+        '70' = @("Jalankan Troubleshooter Printer Bawaan Windows", "Membuka Get Help Printer Troubleshooter di Windows 11 24H2+ atau wizard msdt di Windows 10.", "Langkah pemeriksaan diagnostik awal bawaan sistem.")
         '71' = @("Paksa Status Printer Menjadi 'Online'", "Mengubah status WorkOffline printer menjadi false melalui WMI/CIM.", "Printer nyangkut dalam kondisi 'Offline' padahal kabel dan daya sudah menyala.")
         '72' = @("Buka Jendela Layanan Windows (Services.msc)", "Membuka konsol manajemen Services Windows.", "Melihat status layanan sistem seperti Spooler, RPC, dan Workstation secara langsung.")
         '73' = @("Deteksi Versi & Arsitektur Windows", "Menampilkan edisi OS, nomor build, serta arsitektur processor (x64 / ARM64).", "Memastikan kompatibilitas modul dengan versi Windows yang digunakan.")
@@ -5213,6 +5663,11 @@ function Show-Help {
         '88' = @("Restart Komputer", "Merestart komputer saat ini secara langsung.", "Sangat disarankan setelah melakukan perbaikan agar seluruh perubahan sistem aktif.")
         '89' = @("Keluar dari Aplikasi", "Menutup dan keluar dari alat perbaikan ini.", "Selesai menggunakan aplikasi.")
         '90' = @("Hapus Pemantau Spooler Terjadwal (Remove Spooler Watchdog)", "Menghapus tugas terjadwal SpoolerWatchdog dari Task Scheduler.", "Membersihkan pemantau spooler berkala jika tidak lagi dibutuhkan.")
+        '91' = @("Mode Verify - Pemeriksaan Cepat 50+ Titik Registri & Layanan", "Memeriksa nilai registri inti, layanan spooler/SMB/RPC, profil jaringan, dan tugas terjadwal dalam mode read-only tanpa mengubah sistem.", "Jalankan setelah AllFix atau setelah Windows Update untuk memastikan konfigurasi tetap sesuai.")
+        '92' = @("Mode Analyze - Analisis Akar Masalah 5 Subsistem", "Membandingkan kondisi sistem pada 5 subsistem (RPC, Point & Print, Handle/V3 DLL, SMB/Jaringan, WPP/Driver) dan menyusun langkah perbaikan terarah.", "Gunakan saat ingin mengetahui akar penyebab error sebelum menjalankan perbaikan.")
+        '93' = @("Mode Audit - Audit Menyeluruh & Ekspor Laporan", "Menjalankan pemeriksaan lengkap registri, printer terpasang, tanda tangan driver InfPath, berkas V3 spool, dan log PrintService lalu menyimpannya ke berkas teks.", "Bahan dokumentasi atau pelaporan untuk tim IT.")
+        '94' = @("Mode Plan - Simulasi Perubahan ALLFIX (Read-Only / Dry-Run)", "Menampilkan daftar konfigurasi yang sudah sesuai dan yang akan diubah oleh ALLFIX tanpa melakukan perubahan apa pun ke sistem.", "Cocok untuk meninjau dampak perubahan sebelum menjalankan ALLFIX.")
+        '95' = @("Mode Debug - Jalankan ALLFIX dengan Verifikasi Readback", "Menjalankan seluruh rangkaian ALLFIX sambil mencetak verifikasi baca-ulang (readback) pada setiap perubahan registri dan menampilkan detail error.", "Gunakan saat menelusuri langkah yang gagal atau terblokir kebijakan.")
         '96' = @("Fix Permanen 0x00000006 & splwow64 (Win10 -> Win11 24H2+)", "Memulihkan 10 file inti UNIDRV/GDL asli Win10, menghapus cache Old/BUD & CSR server, mengunci PackagePointAndPrintOnly=1, memvalidasi driver lokal bertanda tangan, menautkan Local Port, dan memverifikasi langsung via Get-PrintConfiguration.", "Solusi 1-klik teruji lapangan saat PC Windows 10 gagal konek atau crash splwow64 ke printer sharing Host Windows 11 24H2/25H2.")
     }
 
@@ -5221,9 +5676,9 @@ function Show-Help {
         '2'  = @("Deep Fix Error 0x00000709 / 0x00000006 (Point and Print / Invalid Handle)", "Multi-layer fix: RPC Named Pipes, authentication bypass, HKCU ghost connection cleanup, and Point and Print elevation override.", "Persistent 0x00000709 or 0x00000006 (ERROR_INVALID_HANDLE) error when connecting to shared printers. Should also be run on the Host/Server PC.")
         '3'  = @("Bypass Error 0x00000bc4 (No Printers Found)", "Forces RPC protocol to use Named Pipes so shared printers can be discovered across the network.", "Displays 'No printers were found' even though the local network is operational.")
         '4'  = @("Fix Error 0x80070035 (Network Path Not Found)", "Automates fdPHost, FDResPub, SSDPSRV, and upnphost services so host PC appears in Network Places.", "Target PC is invisible in Network or throws 'The network path was not found'.")
-        '5'  = @("Disable Client-Side Rendering (Error 0x000006d1)", "Enables DisableClientSideRendering in registry to offload print rendering tasks directly to the server.", "Print jobs fail due to driver rendering issues on the client side.")
+        '5'  = @("Align Client-Side Rendering (Error 0x000006d1)", "Sets ForceCSREMFDespooling=0, removes DisableClientSideRendering, and sets RemovePrintersAtLogoff=0 to align Host and Client rendering.", "Print jobs fail due to driver rendering mismatches on the client side.")
         '6'  = @("Fix Error 0x80070005 (Reset Spooler ACL Permissions)", "Resets Spool\Printers directory permissions to default using icacls with universal SID S-1-1-0 (Everyone).", "Displays 'Access Denied' when spooling or printing documents.")
-        '7'  = @("Fix Error 0x00000040 (Network Unavailable / KeepConn)", "Repairs PrintProcessor and Ports registry parameters to maintain active connection integrity.", "Displays 'The specified network name is no longer available'.")
+        '7'  = @("Fix Error 0x00000040 (Network Unavailable / KeepConn)", "Sets KeepConn=65535, enables NetBIOS over TCP/IP, and disables NIC power saving (EEE/Green Ethernet) so network printer sessions stay alive.", "Displays 'The specified network name is no longer available'.")
         '8'  = @("Fix Error 0x00000002 (CopyFilesPolicy Driver Ingestion)", "Configures CopyFilesPolicy allowing clients to download and copy printer driver files from host PC.", "Fails to clone printer driver binaries from the print server.")
         '9'  = @("Fix Error 0x0000007e (RPC Driver Bitness Mismatch 32/64-bit)", "Aligns registry architecture for cross-platform communication between 32-bit and 64-bit endpoints.", "Cross-architecture driver incompatibility between client and server.")
         '10' = @("Total Network & DNS Cache Refresh", "Flushes DNS resolver cache, re-registers DNS, purges NetBIOS tables, and clears stale SMB sessions safely without kernel-level stack resets.", "Network connection instability, high latency, or stale IP bindings.")
@@ -5235,29 +5690,29 @@ function Show-Help {
         '16' = @("Disable SMB Signing Requirement (Fix Win 11 Access)", "Sets RequireSecuritySignature=0 on SMB client and server parameters.", "Windows 11 24H2+ fails to access shared printers or office NAS devices.")
         '17' = @("Enforce Modern SMB2 / SMB3 Topology", "Verifies and enables SMB2/SMB3 protocol stacks.", "Keeps shared printing stable and fast over modern SMB protocols.")
         '18' = @("Prioritize SMB in Network Provider Order", "Elevates LanmanWorkstation to the top position in system network provider order.", "Network printer sharing browsing feels sluggish or delayed.")
-        '19' = @("Disable IPv6 Protocol Stack", "Disables IPv6 via registry bindings and netsh adapter properties.", "IPv6 priority causes routing delays on pure IPv4 office local networks.")
+        '19' = @("Prefer IPv4 Over IPv6 (DisabledComponents 0x20)", "Sets DisabledComponents=0x20 under Tcpip6 so Windows prefers IPv4 over IPv6 without breaking core OS components.", "IPv6 priority causes routing delays on pure IPv4 office local networks.")
         '20' = @("Enable Discovery Protocols (mDNS & LLMNR)", "Enables Multicast DNS and Link-Local Multicast Name Resolution.", "Printer cannot be found by hostname or computer name.")
         '21' = @("Open WSD Firewall Port (UDP 3702)", "Opens UDP port 3702 on Windows Firewall specifically for Web Services Discovery.", "WSD network printer discovery is blocked by firewall policy.")
-        '22' = @("Install IPP & Mopria Print Sharing Foundation", "Installs Internet Printing Client and standard Mopria framework.", "Required by modern network printers utilizing driverless IPP protocols.")
-        '23' = @("Resolve Hyper-V / WSL Virtual Adapter Conflicts", "Disables printer sharing binding on internal virtual switches.", "Virtual Hyper-V or WSL adapters misroute LAN printer discovery traffic.")
+        '22' = @("Install IPP & Mopria Print Sharing Foundation", "Installs Internet Printing Client and standard Mopria framework.", "Required by modern network printers using driverless IPP protocols.")
+        '23' = @("Resolve Hyper-V / WSL Virtual Adapter Conflicts", "Raises InterfaceMetric on Hyper-V/WSL/vEthernet virtual adapters to 5000 so physical LAN/Wi-Fi routes take priority.", "Virtual Hyper-V or WSL adapters misroute LAN printer discovery traffic.")
         '24' = @("Install Legacy LPR / LPD Protocol Features", "Enables Windows built-in LPR Port Monitor and LPD Print Service.", "Required for legacy Unix/Linux style line printer queue network devices.")
         '25' = @("Scan & Discover Active Printers on Target Host", "Queries and enumerates all published shared printers on a specified remote host.", "Discovers exact share names when browsing fails via Windows GUI.")
         '26' = @("Convert WSD Printer Port to Standard TCP/IP", "Detects WSD-based ports and rebinds the printer to a stable IP socket.", "Printer randomly drops offline due to WSD discovery timeouts.")
-        '27' = @("Purge Stale Network Connection Sockets", "Restarts Workstation/Server services and clears lingering sessions on ports 445/135.", "Printer connection deadlocked after IP change or VPN disconnection.")
+        '27' = @("Purge Stale Network Connection Sockets", "Flushes DNS and NetBIOS caches and clears hanging SMB sessions with zero service restarts.", "Printer connection deadlocked after IP change or VPN disconnection.")
         '28' = @("Rescue Network Profile (Auto-Enforce Private)", "Ensures current profile is Private and registers a scheduled task to prevent reverts.", "Windows periodically reverts network connection to Public after rebooting.")
         '29' = @("Add Standard TCP/IP Printer Port Manually", "Creates a new raw standard TCP/IP printer port using WMI scripting.", "Directly connects network printers via static IP address.")
         '30' = @("Enable WSD Printer Discovery Services", "Starts and configures WSD discovery services (fdPHost, FDResPub, SSDPSRV) so modern network printers are discovered.", "WSD network printers missing from Windows discovery wizard.")
         '31' = @("Reset Spooler & Purge Print Queue", "Stops spooler, purges stuck documents in PRINTERS folder, and cleanly restarts.", "Print queue completely frozen with stuck documents refusing to cancel.")
         '32' = @("Restart Core RPC & DCOM Services", "Audits and restarts foundational RpcSs and DcomLaunch services.", "Displays 'The RPC server is unavailable' during printer access.")
-        '33' = @("Restart Remote Spooler on Network Host", "Executes remote spooler restart on target computer via PowerShell WinRM/DCOM.", "Restarts printer server spooler remotely without physical access.")
+        '33' = @("Restart Remote Spooler on Network Host", "Stops and restarts the Print Spooler on a target computer via Windows SCM/RPC (sc.exe \\\\target).", "Restarts printer server spooler remotely without physical access.")
         '34' = @("Configure Spooler Auto-Restart on Crash", "Configures service recovery parameters to restart spooler immediately upon failure.", "Print spooler terminates unexpectedly when receiving corrupted print jobs.")
         '35' = @("Clean Stale Spooler Service Dependencies", "Restores DependOnService configuration to safe baseline defaults (RPCSS, http).", "Spooler refuses to start even though RPC is active.")
         '36' = @("Deploy Spooler Watchdog Task (5-Minute Health Check)", "Registers scheduled task monitoring spooler health every 5 minutes.", "Ensures office print servers maintain 24/7 uptime without manual intervention.")
         '37' = @("Forcibly Purge Damaged Queue Files (.shd/.spl)", "Forcibly terminates locked processes and unlinks corrupted spool shadow files.", "Jammed print job refuses to delete through normal Windows queue.")
         '38' = @("Reset Spooler Registry Dependencies to Factory Default", "Resets DependOnService values directly in HKLM registry hive.", "Spooler fails to start across system reboots.")
         '39' = @("Open Print Server Properties Management", "Launches Windows Print Server Properties GUI to audit installed drivers.", "Review, add, or remove system-wide printer drivers and custom forms.")
-        '40' = @("Disable Print Driver Isolation Policy", "Sets IsolationPolicy to 0 ensuring drivers execute within the main spooler process.", "Resolves random spooler crashes caused by third-party driver isolation sandboxes.")
-        '41' = @("Repair V4 Universal Print Class Drivers", "Scans for corrupted PrintConfig.dll and re-registers DriverStore manifests.", "V4 drivers suddenly output garbage characters or fail silently.")
+        '40' = @("Disable Print Driver Isolation Policy", "Sets PrintDriverIsolationExecutionPolicy=0 under Policies\Windows NT\Printers so drivers run in the main spooler process.", "Resolves random spooler crashes caused by third-party driver isolation sandboxes.")
+        '41' = @("Repair V4 Universal Print Class Drivers", "Scans V4 drivers for missing InfPath or corrupted ConfigFile outside DriverStore and re-registers driver packages via pnputil.", "V4 drivers suddenly output garbage characters or fail silently.")
         '42' = @("Switch Driver Render Mode (PCL vs PostScript)", "Adjusts rendering translation modes between PCL and PostScript.", "Printer spits out endless blank pages containing bizarre symbols.")
         '43' = @("Clean Stale & Corrupt Drivers (Driver Sweeper)", "Scans DriverStore via pnputil and deletes orphaned OEM driver packages.", "Unable to update or reinstall driver due to lingering conflicting files.")
         '44' = @("Force-Kill Locking Driver Processes ('Driver in use')", "Terminates PrintIsolationHost, splwow64, and pipeline handles to unlock files.", "Windows refuses to delete driver claiming files are currently in use.")
@@ -5269,10 +5724,10 @@ function Show-Help {
         '50' = @("Lock Default Printer Permanently", "Disables Windows automatic default printer management based on network.", "Default printer unexpectedly switches on its own.")
         '51' = @("Force Default Printer via Registry", "Assigns default printer directly in current user registry hive (HKCU).", "Fails to set default printer through standard Settings GUI.")
         '52' = @("Fix Printer Redirection on Remote Desktop (RDP)", "Enables local printer redirection in Terminal Services RDP client registry.", "Office local printer does not appear inside remote desktop sessions.")
-        '53' = @("Sanitize Printer Share Names (Strip Illegal Characters)", "Scans shared names and replaces spaces and illegal symbols with hyphens.", "Clients fail to connect because share name exceeds limits or has bad characters.")
+        '53' = @("Sanitize Printer Share Names (Strip Illegal Characters)", "Scans shared names and replaces spaces and illegal symbols with underscores (_).", "Clients fail to connect because share name exceeds limits or has bad characters.")
         '54' = @("Relax Strict LSA Security Protection (Legacy Auth)", "Disables RunAsPPL on LSA registry to permit legacy sharing authentication.", "Windows 11 strict LSA policies block non-domain printer sharing logins.")
         '55' = @("Bypass Driver Block by Smart App Control (SAC)", "Adjusts VerifiedAndReputablePolicyState configuration.", "Windows 11 blocks installation of uncertified third-party printer drivers.")
-        '56' = @("Bypass Point and Print Restrictions (Elevation Override)", "Sets wildcard (*) on ServerList and overrides PrintNightmare admin prompts.", "Displays 'Check Printer Name' or 'Access Denied' downloading drivers from host.")
+        '56' = @("Bypass Point and Print Restrictions (Elevation Override)", "Removes invalid wildcard ServerList entries, enables Workgroup Point and Print, and bypasses PrintNightmare admin elevation prompts.", "Displays 'Check Printer Name' or 'Access Denied' downloading drivers from host.")
         '57' = @("Bypass UAC Administrator Network Token Filter", "Sets LocalAccountTokenFilterPolicy=1 in registry.", "Remote administration between Workgroup PCs fails due to UAC token filtering.")
         '58' = @("Align NTLMv2 Authentication Response", "Sets LmCompatibilityLevel correctly to NTLMv2 response standard.", "'Access Denied' when authenticating between heterogeneous Windows versions or NAS.")
         '59' = @("Manage Windows Protected Print / WPP (Driver Protection)", "Disables WPP mode which blocks third-party v3 printer drivers in modern Windows.", "Printer cannot be installed because Windows 11 enforces Mopria-only drivers.")
@@ -5280,13 +5735,13 @@ function Show-Help {
         '61' = @("Clean Stale Credentials from Windows Vault", "Purges stored obsolete credentials using cmdkey.", "Password was changed on host PC but client still sends obsolete credentials.")
         '62' = @("Bypass NTLM Blocking by Credential Guard", "Configures LsaCfgFlags registry parameter under Credential Guard.", "Corporate environments with active Credential Guard blocking NTLM sharing.")
         '63' = @("Deploy Login Credentials to All User Profiles", "Installs RunOnce task across all user profiles via NTUSER.DAT loading.", "Shared office computers used by multiple local user accounts.")
-        '64' = @("Backup Printer & Network Registry (Backup Registry)", "Exports Print, Policies, and Network registry hives to C:\WindowsPrinterSharingFixBackup.", "HIGHLY RECOMMENDED as the very first step before applying changes!")
+        '64' = @("Backup Printer & Network Registry (Backup Registry)", "Exports 7 registry hives (Print, Policies, LanmanWorkstation, LanmanServer, LSA, HKCU Printers, and Policies System) to $script:backupDir.", "HIGHLY RECOMMENDED as the very first step before applying changes!")
         '65' = @("Rollback Registry from Previous Backup", "Imports previously exported .reg backup snapshots back into the system.", "Restores original system state if any issues occur after repairs.")
         '66' = @("Create System Restore Point", "Creates a full Windows System Restore Point for system rollback.", "Safety milestone before major system-wide modifications.")
         '67' = @("Scan & Repair System Files (SFC & DISM)", "Runs sfc /scannow and DISM RestoreHealth to repair corrupted Windows files.", "System experiences unexpected blue screens, crashes, or file corruption.")
         '68' = @("Restart Background Intelligent Transfer Service (BITS)", "Restarts BITS service to unblock background file transfers.", "Printer drivers fail to download automatically across the network.")
         '69' = @("Manage Windows Updates & Block Printer-Breaking Patches", "Pauses updates, uninstalls problematic patches, or blocks update regressions.", "Prevents Windows Update from breaking printer sharing configurations.")
-        '70' = @("Run Built-in Windows Printer Troubleshooter", "Launches the official Windows printing diagnostics wizard (msdt).", "Initial baseline troubleshooting provided natively by Windows.")
+        '70' = @("Run Built-in Windows Printer Troubleshooter", "Launches the Get Help Printer Troubleshooter on Windows 11 24H2+ or the legacy msdt wizard on Windows 10.", "Initial baseline troubleshooting provided natively by Windows.")
         '71' = @("Force Printer Status to 'Online'", "Forces WorkOffline flag to false via WMI/CIM provider.", "Printer stays stuck in 'Offline' status despite being powered on and connected.")
         '72' = @("Open Windows Services Console (services.msc)", "Launches services.msc to inspect services directly.", "Directly check status of Spooler, RPC, Workstation, and Server services.")
         '73' = @("Detect Windows Version & Architecture", "Displays OS edition, build number, and processor architecture (x64 / ARM64).", "Ensures module compatibility with current Windows environment.")
@@ -5307,6 +5762,11 @@ function Show-Help {
         '88' = @("Restart Computer", "Reboots local computer immediately.", "Highly recommended after applying fixes so all system settings take full effect.")
         '89' = @("Exit Application", "Closes and exits this utility.", "Done using the application.")
         '90' = @("Remove Spooler Watchdog Scheduled Task", "Deletes SpoolerWatchdog scheduled task from Task Scheduler.", "Cleans up the 5-minute background watchdog when no longer desired.")
+        '91' = @("Verify Mode - Quick Check of 50+ Registry & Service Points", "Checks core registry policies, Spooler/SMB/RPC services, network profiles, and scheduled tasks in read-only mode without modifying the system.", "Run after AllFix or Windows Updates to confirm all settings remain intact.")
+        '92' = @("Analyze Mode - 5-Subsystem Forensic Drift Analysis", "Evaluates drift across 5 subsystems (RPC, Point & Print, Handle/V3 DLL, SMB/Network, WPP/Driver Security) and produces targeted next steps.", "Use to pinpoint the root cause of a sharing error before applying fixes.")
+        '93' = @("Audit Mode - Full System Audit & Export Report", "Audits registry policies, installed printers, driver InfPath signatures, V3 spool files, and recent PrintService event logs, saving a timestamped report.", "Useful for IT documentation or troubleshooting escalation.")
+        '94' = @("Plan Mode - Dry-Run Simulation of ALLFIX (Read-Only)", "Lists compliant settings and planned ALLFIX changes without writing anything to the system.", "Review exact changes safely before running ALLFIX.")
+        '95' = @("Debug Mode - Run ALLFIX with Live Readback Verification", "Executes ALLFIX while printing readback verification after every registry change and surfacing full error traces.", "Use when diagnosing blocked writes or policy overrides.")
         '96' = @("Permanent Fix 0x00000006 & splwow64 (Win10 -> Win11 24H2+)", "Restores 10 native Win10 UNIDRV/GDL/PSCRIPT5 files, purges Old/BUD & targeted CSR cache, locks PackagePointAndPrintOnly=1 on Win10, validates signed local driver InfPath, binds Local Port printer, and verifies live via Get-PrintConfiguration.", "Field-proven 1-click permanent fix when Windows 10 clients fail with 0x00000006 or splwow64 Entry Point Not Found connecting to Windows 11 24H2/25H2 print hosts.")
     }
 
@@ -5417,7 +5877,7 @@ function Show-Help {
         # Dynamic fallback for web-stream execution (irm ... | iex)
         if (-not $docPath -or -not (Test-Path $docPath)) {
             try {
-                $tempDoc = Join-Path $env:TEMP "WindowsPrinterSharingFix\documentation.html"
+                $tempDoc = Join-Path $env:TEMP "WindowsPrinterSharingFix\documentation-v$script:version.html"
                 if (Test-Path $tempDoc) {
                     $docPath = $tempDoc
                 }
@@ -5438,7 +5898,7 @@ function Show-Help {
 
         if ($docPath -and (Test-Path $docPath)) {
             Write-Host $(if ($isEN) { "  [*] Opening HTML documentation in browser..." } else { "  [*] Membuka dokumentasi lengkap HTML di browser..." }) -ForegroundColor Cyan
-            $fileUrl = "file:///" + $docPath.Replace("\", "/") + "?all"
+            $fileUrl = ([System.Uri]::new($docPath)).AbsoluteUri + "?all"
             Start-Process $fileUrl
         }
         else {
@@ -5466,7 +5926,7 @@ function Show-Help {
             Write-Host "  ======================================================================================" -ForegroundColor Cyan
         }
         else {
-            Write-Host $(if ($isEN) { "  [-] Module number '$Topic' not found. Enter a number between 1 and 90." } else { "  [-] Nomor modul '$Topic' tidak ditemukan. Masukkan angka 1-90." }) -ForegroundColor Red
+            Write-Host $(if ($isEN) { "  [-] Module number '$Topic' not found. Enter a number between 1 and 96." } else { "  [-] Nomor modul '$Topic' tidak ditemukan. Masukkan angka 1-96." }) -ForegroundColor Red
         }
     }
 }
@@ -5603,13 +6063,21 @@ function Show-Submenu1 {
             '4'  { Fix-ClientWorkstationRole; Pause-User }
             '5'  { $script:silentNuke = $true; AllFix-Core }
             '6'  { Manage-WindowsUpdate; Pause-User }
-            '7'  { $script:IsDebugMode = $true; AllFix-Core; Pause-User }
+            '7'  {
+                $prevDebug = $script:IsDebugMode
+                try { $script:IsDebugMode = $true; AllFix-Core } finally { $script:IsDebugMode = $prevDebug }
+                Pause-User
+            }
             '8'  { Invoke-PlanMode; Pause-User }
             '84' { AllFix-Core; Pause-User }
             '83' { Extreme-25H2; Pause-User }
             '85' { $script:silentNuke = $true; AllFix-Core }
             '69' { Manage-WindowsUpdate; Pause-User }
-            '95' { $script:IsDebugMode = $true; AllFix-Core; Pause-User }
+            '95' {
+                $prevDebug = $script:IsDebugMode
+                try { $script:IsDebugMode = $true; AllFix-Core } finally { $script:IsDebugMode = $prevDebug }
+                Pause-User
+            }
             '94' { Invoke-PlanMode; Pause-User }
             default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
@@ -5803,7 +6271,7 @@ function Show-Submenu4 {
             Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
             Write-Host ""
             Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-8], L, or B: " -NoNewline -ForegroundColor Yellow
+            Write-Host "Select option [1-6], L, or B: " -NoNewline -ForegroundColor Yellow
         } else {
             Write-Host "  [1] Reset Bersih Spooler & Hapus Berkas Antrean Cetak yang Nyangkut" -ForegroundColor Green
             Write-Host "      (Hentikan spooler, bersihkan antrean .spl/.shd, dan restart layanan)" -ForegroundColor Gray
@@ -5821,7 +6289,7 @@ function Show-Submenu4 {
             Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
             Write-Host ""
             Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-8], L, atau B: " -NoNewline -ForegroundColor Yellow
+            Write-Host "Pilih nomor [1-6], L, atau B: " -NoNewline -ForegroundColor Yellow
         }
         $sub = Read-Host
         if ($null -eq $sub) { return }
@@ -5846,7 +6314,6 @@ function Show-Submenu4 {
                 Pause-User
             }
             '4' {
-                & sc.exe config spooler depend= RPCSS/http > $null 2>&1
                 Reset-SpoolerDependencyRegistry
                 Pause-User
             }
@@ -5908,7 +6375,7 @@ function Show-Submenu5 {
         switch ($sub) {
             '1' { Force-KillDriverProcess; Pause-User }
             '2' {
-                Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name IsolationPolicy -Value 0 -Type DWord -Force
+                Set-SafeReg -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name PrintDriverIsolationExecutionPolicy -Value 0 -Type DWord -Force
                 Write-Host $(if ($isEN) { "  [+] Driver Isolation Disabled." } else { "  [+] Isolasi Driver Dinonaktifkan." }) -ForegroundColor Green
                 Pause-User
             }
@@ -6087,7 +6554,7 @@ function Show-Submenu8 {
             Write-Host "  [11] Open Windows Services Console (services.msc)" -ForegroundColor White
             Write-Host "  [12] Open Repair Execution Log File (Log Manager)" -ForegroundColor White
             Write-Host "  [13] Quick System Diagnostics Audit" -ForegroundColor White
-            Write-Host "  [14] Verify Mode - Quick Verification of All 48 Fix Values (Read-Only)" -ForegroundColor Cyan
+            Write-Host "  [14] Verify Mode - Quick Verification of 50+ Fix Values (Read-Only)" -ForegroundColor Cyan
             Write-Host "  [15] Analyze Mode - Drift & Root-Cause Forensic Analysis (Read-Only)" -ForegroundColor Cyan
             Write-Host "  [16] Audit Mode - Full System Audit & Export Report (Read-Only)" -ForegroundColor Cyan
             Write-Host "  [17] Plan Mode - Dry-Run Simulation of AllFix Changes (Read-Only)" -ForegroundColor Cyan
@@ -6111,7 +6578,7 @@ function Show-Submenu8 {
             Write-Host "  [11] Buka Jendela Layanan Windows (Services.msc)" -ForegroundColor White
             Write-Host "  [12] Buka Catatan Log Eksekusi Perbaikan (Log Manager)" -ForegroundColor White
             Write-Host "  [13] Audit Ringkas Kesehatan Sistem (System Diagnostics Audit)" -ForegroundColor White
-            Write-Host "  [14] Mode Verify - Pemeriksaan Cepat 48 Titik Registri & Layanan (Read-Only)" -ForegroundColor Cyan
+            Write-Host "  [14] Mode Verify - Pemeriksaan Cepat 50+ Titik Registri & Layanan (Read-Only)" -ForegroundColor Cyan
             Write-Host "  [15] Mode Analyze - Analisis Akar Masalah & Penyimpangan Sistem (Read-Only)" -ForegroundColor Cyan
             Write-Host "  [16] Mode Audit - Audit Sistem Menyeluruh & Ekspor Berkas Laporan (Read-Only)" -ForegroundColor Cyan
             Write-Host "  [17] Mode Plan - Simulasi Rencana Perubahan ALLFIX (Read-Only / Dry-Run)" -ForegroundColor Cyan
@@ -6168,7 +6635,7 @@ function Show-Submenu9 {
             Write-Host "  [1] Show Quick Guide & Office Troubleshooting Flow" -ForegroundColor White
             Write-Host "  [2] Open Offline HTML Documentation in Browser" -ForegroundColor White
             Write-Host "  [3] Detect Current Windows Version & Architecture" -ForegroundColor White
-            Write-Host "  [4] Run Windows Built-in Printer Troubleshooter (msdt)" -ForegroundColor White
+            Write-Host "  [4] Run Windows Built-in Printer Troubleshooter (Get Help / msdt)" -ForegroundColor White
             Write-Host ""
             Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
             Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
@@ -6179,7 +6646,7 @@ function Show-Submenu9 {
             Write-Host "  [1] Tampilkan Panduan Singkat & Langkah Alur Perbaikan Kantor" -ForegroundColor White
             Write-Host "  [2] Buka Dokumentasi Lengkap Offline (File HTML)" -ForegroundColor White
             Write-Host "  [3] Deteksi Versi & Arsitektur Windows Saat Ini" -ForegroundColor White
-            Write-Host "  [4] Jalankan Troubleshooter Bawaan Windows (msdt)" -ForegroundColor White
+            Write-Host "  [4] Jalankan Troubleshooter Bawaan Windows (Get Help / msdt)" -ForegroundColor White
             Write-Host ""
             Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
             Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
@@ -6320,7 +6787,7 @@ function Invoke-Module {
         '37' { Nuke-PrintQueue }
         '38' { Reset-SpoolerDependencyRegistry }
         '39' { Manage-Drivers }
-        '40' { Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name IsolationPolicy -Value 0 -Type DWord -Force; Write-Host $(if ($isEN) { "  [+] Driver Isolation Disabled." } else { "  [+] Isolasi Driver Dinonaktifkan." }) -ForegroundColor Green }
+        '40' { Set-SafeReg -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name PrintDriverIsolationExecutionPolicy -Value 0 -Type DWord -Force; Write-Host $(if ($isEN) { "  [+] Driver Isolation Disabled." } else { "  [+] Isolasi Driver Dinonaktifkan." }) -ForegroundColor Green }
         '41' { Fix-V4ClassDriver }
         '42' { Switch-DriverMode }
         '43' { Sweep-OrphanedDrivers }
@@ -6371,11 +6838,14 @@ function Invoke-Module {
         '88' { Restart-PC }
         '89' { Write-Log $(if ($isEN) { "Application terminated." } else { "Aplikasi Dihentikan." }) -Type "INFO"; exit }
         '90' { Remove-SpoolerWatchdog }
-        '91' { $null = Invoke-VerifyMode; Pause-User }
-        '92' { $null = Invoke-AnalyzeMode; Pause-User }
-        '93' { $null = Invoke-AuditMode; Pause-User }
-        '94' { Invoke-PlanMode; Pause-User }
-        '95' { $script:IsDebugMode = $true; AllFix-Core; Pause-User }
+        '91' { $null = Invoke-VerifyMode }
+        '92' { $null = Invoke-AnalyzeMode }
+        '93' { $null = Invoke-AuditMode }
+        '94' { Invoke-PlanMode }
+        '95' {
+            $prevDebug = $script:IsDebugMode
+            try { $script:IsDebugMode = $true; AllFix-Core } finally { $script:IsDebugMode = $prevDebug }
+        }
         '96' { Repair-Win10ToWin11Printer0x006 }
         default { Write-Host $(if ($isEN) { "  [-] Module [$Code] not found. Enter valid code (1-96)." } else { "  [-] Modul [$Code] tidak ditemukan. Masukkan kode modul yang valid (1-96)." }) -ForegroundColor Red }
     }
@@ -6401,11 +6871,11 @@ function Invoke-VerifyMode {
     $checks = @(
         @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="RpcAuthnLevelPrivacyEnabled"; E=0; L="RPC Auth Privacy (0x11b)" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcUseNamedPipeProtocol"; E=1; L="RPC Named Pipes" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcTcpEnable"; E=1; L="RPC TCP Enable" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcProtocols"; E=7; L="RPC Protocols" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="ForceKerberosForRpc"; E=0; L="RPC Kerberos Disabled" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcAuthenticationLevel"; E=0; L="RPC Auth Level" },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcAuthentication"; E=0; L="RPC Authentication" },
         @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="RequireSecuritySignature"; E=0; L="SMB Client Signing Off" },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="EnableSecuritySignature"; E=0; L="SMB Client Enable Signing" },
         @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="AllowInsecureGuestAuth"; E=1; L="SMB Guest Auth" },
         @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="KeepConn"; E=65535; L="KeepConn (0x40)" },
         @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="RequireSecuritySignature"; E=0; L="SMB Server Signing Off" },
@@ -6427,14 +6897,16 @@ function Invoke-VerifyMode {
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnInstall"; E=1; L="P&P Elevation Install" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnUpdate"; E=1; L="P&P Elevation Update" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PackagePointAndPrint"; N="PackagePointAndPrintServerList"; E=0; L="P&P Package Server List Off" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"; N="Enabled"; E=0; L="WPP Disabled" },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"; N="WindowsProtectedPrintMode"; E=0; L="WPP Mode Disabled" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="RegisterSpoolerRemoteRpcEndPoint"; E=1; L="Remote RPC Endpoint" },
         @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="ForceCSREMFDespooling"; E=0; L="CSR EMF Despooling Allowed" },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="CopyFilesPolicy"; E=2; L="Copy Files Policy (All)" },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="PrintDriverIsolationExecutionPolicy"; E=0; L="Driver Isolation Policy" },
         @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="DnsOnWire"; E=1; L="DNS on Wire" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="CopyFilesPolicy"; E=1; L="Copy Files Policy" },
         @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power"; N="HiberbootEnabled"; E=0; L="Fast Startup Off" },
         @{ P="HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; N="LocalAccountTokenFilterPolicy"; E=1; L="UAC Token Filter Off" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"; N="VulnerableDriverBlocklistEnable"; E=0; L="Vuln Driver Blocklist Off" }
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"; N="VulnerableDriverBlocklistEnable"; E=0; L="Vuln Driver Blocklist Off" },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy"; N="VerifiedAndReputablePolicyState"; E=0; L="Smart App Control Off" }
     )
 
     if ($IncludeSharingModel) {
@@ -6508,12 +6980,14 @@ function Invoke-VerifyMode {
                 $brokenHandleCount++
             }
         }
-        # Split-Brain: Ada bangkai Server di CSR Provider padahal tidak ada koneksi printer sama sekali di HKCU
+        # Split-Brain: Ada bangkai Server di CSR Provider (64-bit & WOW6432Node) padahal tidak ada koneksi printer sama sekali di HKCU
         $csrKeySingular = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider\Servers"
         $csrKeyPlural   = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers\Servers"
+        $csrKeyWow64    = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider\Servers"
         $csrSrvCount = 0
         if (Test-Path $csrKeySingular) { $csrSrvCount += @(Get-ChildItem -Path $csrKeySingular -ErrorAction SilentlyContinue).Count }
         if (Test-Path $csrKeyPlural)   { $csrSrvCount += @(Get-ChildItem -Path $csrKeyPlural -ErrorAction SilentlyContinue).Count }
+        if (Test-Path $csrKeyWow64)    { $csrSrvCount += @(Get-ChildItem -Path $csrKeyWow64 -ErrorAction SilentlyContinue).Count }
         if ($csrSrvCount -gt 0 -and $activeConns.Count -eq 0) {
             $brokenHandleCount += $csrSrvCount
         }
@@ -6546,8 +7020,10 @@ function Invoke-VerifyMode {
             }
         }
         $missingGdls = @()
-        foreach ($gdlName in @("STDDTYPE.GDL", "STDSCHEM.GDL", "STDSCHMX.GDL")) {
-            if (-not (Test-Path (Join-Path $v3DirPath $gdlName))) { $missingGdls += $gdlName }
+        if (Test-Path (Join-Path $v3DirPath "UNIDRV.DLL")) {
+            foreach ($gdlName in @("STDDTYPE.GDL", "STDSCHEM.GDL", "STDSCHMX.GDL")) {
+                if (-not (Test-Path (Join-Path $v3DirPath $gdlName))) { $missingGdls += $gdlName }
+            }
         }
         if ($poisonedDlls.Count -gt 0) {
             $lineStr = ("  [FAIL]    {0,-40} = Win11 DLL(s) on Win10: {1}" -f "V3 Framework DLL Compatibility", ($poisonedDlls -join ", "))
@@ -6691,7 +7167,7 @@ function Invoke-AuditMode {
             $evts = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-PrintService/Admin'; Level=2} -MaxEvents 5 -ErrorAction SilentlyContinue
             if ($evts) {
                 foreach ($e in $evts) {
-                    $lines += "[$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))] EventID $($e.Id): $($e.Message -replace '`r`n',' ')"
+                    $lines += "[$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))] EventID $($e.Id): $($e.Message -replace '\r?\n', ' ')"
                 }
             } else {
                 $lines += "No recent error events found in Microsoft-Windows-PrintService/Admin."
@@ -6770,9 +7246,11 @@ function Invoke-AnalyzeMode {
         }
         $csrKeySingular = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider\Servers"
         $csrKeyPlural   = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Providers\Servers"
+        $csrKeyWow64    = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider\Servers"
         $csrSrvCount = 0
         if (Test-Path $csrKeySingular) { $csrSrvCount += @(Get-ChildItem -Path $csrKeySingular -ErrorAction SilentlyContinue).Count }
         if (Test-Path $csrKeyPlural)   { $csrSrvCount += @(Get-ChildItem -Path $csrKeyPlural -ErrorAction SilentlyContinue).Count }
+        if (Test-Path $csrKeyWow64)    { $csrSrvCount += @(Get-ChildItem -Path $csrKeyWow64 -ErrorAction SilentlyContinue).Count }
         if ($csrSrvCount -gt 0 -and $activeConns.Count -eq 0) {
             $brokenHandleCount += $csrSrvCount
         }
@@ -6792,9 +7270,11 @@ function Invoke-AnalyzeMode {
                     }
                 }
             }
-            foreach ($gdlName in @("STDDTYPE.GDL", "STDSCHEM.GDL", "STDSCHMX.GDL")) {
-                if (-not (Test-Path (Join-Path $v3DirAnalyze $gdlName))) {
-                    $handleDrift += "Missing native Win10 GDL schema $gdlName in spool\DRIVERS\x64\3 (run Module 96)"
+            if (Test-Path (Join-Path $v3DirAnalyze "UNIDRV.DLL")) {
+                foreach ($gdlName in @("STDDTYPE.GDL", "STDSCHEM.GDL", "STDSCHMX.GDL")) {
+                    if (-not (Test-Path (Join-Path $v3DirAnalyze $gdlName))) {
+                        $handleDrift += "Missing native Win10 GDL schema $gdlName in spool\DRIVERS\x64\3 (run Module 96)"
+                    }
                 }
             }
         }
@@ -6819,8 +7299,8 @@ function Invoke-AnalyzeMode {
         $clientSign = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -ErrorAction SilentlyContinue).RequireSecuritySignature
         $guestAuth = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name AllowInsecureGuestAuth -ErrorAction SilentlyContinue).AllowInsecureGuestAuth
         $pubNets = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' }).Count
-        if ($clientSign -eq 1) { $smbDrift += "SMB Client Signing is required (blocks Win 11 connection to NAS / legacy print hosts)" }
-        if ($guestAuth -eq 0)  { $smbDrift += "Insecure Guest Auth is disabled (blocks guest print sharing)" }
+        if ($clientSign -ne 0) { $smbDrift += "SMB Client Signing is not explicitly disabled (blocks Win 11 24H2+ connection to NAS / legacy print hosts)" }
+        if ($guestAuth -ne 1)  { $smbDrift += "Insecure Guest Auth is not enabled (blocks guest print sharing)" }
         if ($pubNets -gt 0)    { $smbDrift += "$pubNets network profile(s) set to Public (Firewall blocks incoming printer discovery)" }
     } catch {}
     if ($smbDrift.Count -gt 0) {
@@ -6828,6 +7308,27 @@ function Invoke-AnalyzeMode {
         $smbDrift | ForEach-Object { Write-Host "      - $_" -ForegroundColor Red }
     } else {
         Write-Host "  [+] Network & SMB Security: Optimal (SMB Signing off, Guest allowed, Private profile active)." -ForegroundColor Green
+    }
+
+    # 5. Windows Protected Print (WPP) & Driver Security Policies
+    $driverSecDrift = @()
+    try {
+        $wppMode = (Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP" -Name WindowsProtectedPrintMode -ErrorAction SilentlyContinue).WindowsProtectedPrintMode
+        $copyPol = (Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name CopyFilesPolicy -ErrorAction SilentlyContinue).CopyFilesPolicy
+        $isoPol  = (Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" -Name PrintDriverIsolationExecutionPolicy -ErrorAction SilentlyContinue).PrintDriverIsolationExecutionPolicy
+        $vdbPol  = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config" -Name VulnerableDriverBlocklistEnable -ErrorAction SilentlyContinue).VulnerableDriverBlocklistEnable
+        $sacPol  = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+        if ($wppMode -ne 0) { $driverSecDrift += "WindowsProtectedPrintMode is not 0 (WPP can block third-party v3/v4 print drivers on Win 11 24H2+)" }
+        if ($copyPol -ne 2) { $driverSecDrift += "Policies\Printers\CopyFilesPolicy is not 2 (may block queue-specific driver file copy with 0x00000002)" }
+        if ($isoPol -ne 0)  { $driverSecDrift += "PrintDriverIsolationExecutionPolicy is not 0 (isolated sandbox can crash legacy print drivers)" }
+        if ($vdbPol -ne 0)  { $driverSecDrift += "VulnerableDriverBlocklistEnable is not 0 (can block legacy vendor printer drivers)" }
+        if ($sacPol -ne 0)  { $driverSecDrift += "Smart App Control (VerifiedAndReputablePolicyState) is not 0 (can block unsigned printer driver installs)" }
+    } catch {}
+    if ($driverSecDrift.Count -gt 0) {
+        Write-Host "  [!] WPP & Driver Security Policies: RESTRICTIVE OR DEFAULT SETTINGS DETECTED" -ForegroundColor Yellow
+        $driverSecDrift | ForEach-Object { Write-Host "      - $_" -ForegroundColor Red }
+    } else {
+        Write-Host "  [+] WPP & Driver Security Policies: Optimal (WPP off, CopyFilesPolicy=2, Driver Isolation & SAC aligned)." -ForegroundColor Green
     }
 
     Write-Host "`n  --- TARGETED ACTION PLAN ---" -ForegroundColor Cyan
@@ -6856,72 +7357,84 @@ function Invoke-PlanMode {
     Write-Host "  ======================================================================" -ForegroundColor Cyan
     Write-Host "  Simulating AllFix registry configurations & policy alignment...`n" -ForegroundColor Gray
 
-    $script:PlanOkCount = 0
-    $script:PlanChangeCount = 0
+    $prevPlanMode = $script:IsPlanMode
+    $prevReadOnly = $script:IsReadOnlyMode
+    $script:IsPlanMode = $true
+    $script:IsReadOnlyMode = $true
+    try {
+        $script:PlanOkCount = 0
+        $script:PlanChangeCount = 0
 
-    # Simulate Core Registry Keys
-    $planKeys = @(
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="RpcAuthnLevelPrivacyEnabled"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcUseNamedPipeProtocol"; V=1; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcTcpEnable"; V=1; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcProtocols"; V=7; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="ForceKerberosForRpc"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcAuthenticationLevel"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="RequireSecuritySignature"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="AllowInsecureGuestAuth"; V=1; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="KeepConn"; V=65535; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="RequireSecuritySignature"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="EnableSecuritySignature"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="restrictnullsessaccess"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="DisableStrictNameChecking"; V=1; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="RunAsPPL"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LmCompatibilityLevel"; V=3; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LimitBlankPasswordUse"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="everyoneincludesanonymous"; V=1; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LsaCfgFlags"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; N="NtlmMinClientSec"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; N="NtlmMinServerSec"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="InForest"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="TrustedServers"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="Restricted"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="PackagePointAndPrintOnly"; V=$(if ($script:buildNumber -lt 22000) { 1 } else { 0 }); T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="RestrictDriverInstallationToAdministrators"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnInstall"; V=1; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnUpdate"; V=1; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PackagePointAndPrint"; N="PackagePointAndPrintServerList"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"; N="Enabled"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="RegisterSpoolerRemoteRpcEndPoint"; V=1; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="ForceCSREMFDespooling"; V=0; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="DnsOnWire"; V=1; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="CopyFilesPolicy"; V=1; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power"; N="HiberbootEnabled"; V=0; T="DWord" },
-        @{ P="HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; N="LocalAccountTokenFilterPolicy"; V=1; T="DWord" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"; N="VulnerableDriverBlocklistEnable"; V=0; T="DWord" }
-    )
+        # Simulate Core Registry Keys (38 official Microsoft policy & service entries)
+        $planKeys = @(
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="RpcAuthnLevelPrivacyEnabled"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcUseNamedPipeProtocol"; V=1; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcProtocols"; V=7; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="ForceKerberosForRpc"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcAuthentication"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="RequireSecuritySignature"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="EnableSecuritySignature"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="AllowInsecureGuestAuth"; V=1; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="KeepConn"; V=65535; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="RequireSecuritySignature"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="EnableSecuritySignature"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="restrictnullsessaccess"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="DisableStrictNameChecking"; V=1; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="RunAsPPL"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LmCompatibilityLevel"; V=3; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LimitBlankPasswordUse"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="everyoneincludesanonymous"; V=1; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LsaCfgFlags"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; N="NtlmMinClientSec"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; N="NtlmMinServerSec"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="InForest"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="TrustedServers"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="Restricted"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="PackagePointAndPrintOnly"; V=$(if ($script:buildNumber -lt 22000) { 1 } else { 0 }); T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="RestrictDriverInstallationToAdministrators"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnInstall"; V=1; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnUpdate"; V=1; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PackagePointAndPrint"; N="PackagePointAndPrintServerList"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"; N="WindowsProtectedPrintMode"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="RegisterSpoolerRemoteRpcEndPoint"; V=1; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="ForceCSREMFDespooling"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="CopyFilesPolicy"; V=2; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="PrintDriverIsolationExecutionPolicy"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="DnsOnWire"; V=1; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power"; N="HiberbootEnabled"; V=0; T="DWord" },
+            @{ P="HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; N="LocalAccountTokenFilterPolicy"; V=1; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"; N="VulnerableDriverBlocklistEnable"; V=0; T="DWord" },
+            @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy"; N="VerifiedAndReputablePolicyState"; V=0; T="DWord" }
+        )
 
-    foreach ($k in $planKeys) {
-        Set-SafeReg -Path $k.P -Name $k.N -Value $k.V -Type $k.T
+        foreach ($k in $planKeys) {
+            Set-SafeReg -Path $k.P -Name $k.N -Value $k.V -Type $k.T
+        }
+
+        # Stale registry keys simulation
+        $planRemovals = @(
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="ServerList" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PackagePointAndPrint"; N="ListofServers" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="DisableClientSideRendering" },
+            @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"; N="WindowsProtectedPrintGroupPolicyState" }
+        )
+        foreach ($r in $planRemovals) {
+            Remove-SafeReg -Path $r.P -Name $r.N
+        }
+
+        Write-Host "`n  ----------------------------------------------------------------------" -ForegroundColor Cyan
+        Write-Host ("  PLAN SUMMARY: {0} compliant items, {1} planned modifications" -f $script:PlanOkCount, $script:PlanChangeCount) -ForegroundColor $(if ($script:PlanChangeCount -eq 0) { "Green" } else { "Yellow" })
+        Write-Host "  (Zero modifications were made to this system - Plan is 100% read-only)" -ForegroundColor Gray
+        Write-Host "  ----------------------------------------------------------------------" -ForegroundColor Cyan
+
+        $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
+        Write-Host "`n  [i] To execute this plan, run: $execCmd -Debug" -ForegroundColor Cyan
+        Write-Host "  [i] Or unattended: $execCmd -AllFix" -ForegroundColor Cyan
+        Write-Host "  [i] Or from the menu: [1] -> [1] (AllFix Core)`n" -ForegroundColor Cyan
+    } finally {
+        $script:IsPlanMode = $prevPlanMode
+        $script:IsReadOnlyMode = $prevReadOnly
     }
-
-    # Stale registry keys simulation
-    $planRemovals = @(
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="ServerList" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PackagePointAndPrint"; N="ListofServers" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="DisableClientSideRendering" }
-    )
-    foreach ($r in $planRemovals) {
-        Remove-SafeReg -Path $r.P -Name $r.N
-    }
-
-    Write-Host "`n  ----------------------------------------------------------------------" -ForegroundColor Cyan
-    Write-Host ("  PLAN SUMMARY: {0} compliant items, {1} planned modifications" -f $script:PlanOkCount, $script:PlanChangeCount) -ForegroundColor $(if ($script:PlanChangeCount -eq 0) { "Green" } else { "Yellow" })
-    Write-Host "  (Zero modifications were made to this system - Plan is 100% read-only)" -ForegroundColor Gray
-    Write-Host "  ----------------------------------------------------------------------" -ForegroundColor Cyan
-
-    $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
-    Write-Host "`n  [i] To execute this plan, run: $execCmd -Debug" -ForegroundColor Cyan
-    Write-Host "  [i] Or unattended: $execCmd -AllFix" -ForegroundColor Cyan
-    Write-Host "  [i] Or from the menu: [1] -> [1] (AllFix Core)`n" -ForegroundColor Cyan
 }
 
 # ============================================================
@@ -7037,8 +7550,8 @@ if ($script:skipInteractiveLoop -ne $true) {
             continue
         }
         if ($choice -match '^(debug|verbose|95)$') {
-            $script:IsDebugMode = $true
-            AllFix-Core
+            $prevDebug = $script:IsDebugMode
+            try { $script:IsDebugMode = $true; AllFix-Core } finally { $script:IsDebugMode = $prevDebug }
             Write-Host ""
             Pause-User
             continue

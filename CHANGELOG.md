@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.6] - 2026-12-29
+
+### Added
+
+- **Anti-Freeze Execution Engine**:
+  - Added `Disable-ConsoleQuickEdit` via Win32 `GetConsoleMode`/`SetConsoleMode` to turn off QuickEdit Mode (`0x0040`) at startup (guarded for non-interactive/redirected stdin and idempotent for dot-sourcing) so clicking the console window no longer pauses automated output.
+  - Added `Invoke-TimedNativeCommand` (`System.Diagnostics.Process` with stdin EOF, async stdout/stderr reads before `WaitForExit`, and non-blocking process kill on timeout) for `gpupdate /force /wait:0`, `dism.exe`, `net.exe`, `nbtstat`, `ipconfig`, `klist`, `arp`, `icacls`, `pnputil`, `gpresult`, `sc.exe`, and child-process `Checkpoint-Computer`.
+  - Added `Invoke-SafeSpoolerControl` (15-second `ServiceController.WaitForStatus` timeout + force-kill `spoolsv.exe` fallback), `Invoke-SafeServiceRestart` (for `BITS`), and `Invoke-SafeEnableOptionalFeature` (skips already-enabled features or active `TiWorker` during batch runs).
+  - Added `$script:DeferSpoolerRestart` so `AllFix-Core`, `Extreme-25H2`, `Fix-HostServerRole`, and `Fix-ClientWorkstationRole` restart Print Spooler cleanly once at the end instead of repeatedly mid-run.
+- **5th `-Analyze` Subsystem & Late-2026 Coverage**:
+  - Added Subsystem 5 (**WPP & Driver Security Policies**) to `Invoke-AnalyzeMode`.
+  - Added Event IDs `215` and `315` in `Parse-PrintEventLog`, plus Dec 2026 `KB5135566` (GDI Spooler crash fix) and Sep 2026 UNIDRV notes in `Manage-WindowsUpdate`.
+
+### Fixed
+
+- **Official Microsoft Registry & Policy Paths**:
+  - Fixed Smart App Control path to `HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy\VerifiedAndReputablePolicyState = 0`.
+  - Switched Windows Protected Print to `Printers\WPP\WindowsProtectedPrintMode = 0` and removed stale `WindowsProtectedPrintGroupPolicyState`.
+  - Replaced fictitious RPC values (`RpcTcpEnable`, `RpcOverNamedPipes`, `RpcOverTcp`, `RpcAuthenticationLevel`, `ForceSetup`) with official Microsoft keys (`RpcUseNamedPipeProtocol = 1`, `RpcProtocols = 7`, `RpcAuthentication = 0`, `ForceKerberosForRpc = 0`).
+  - Moved `CopyFilesPolicy` to `HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\CopyFilesPolicy = 2` and Driver Isolation to `Policies\...\Printers\PrintDriverIsolationExecutionPolicy = 0`.
+  - Fixed RDP `fEnablePrintRDR = 1` path (`Control\Terminal Server\Wds\rdpwd`), replaced invalid `RequireMutualAuthentication` with `LanmanWorkstation\Parameters\EnableSecuritySignature = 0`, and set `Tcpip6\Parameters\DisabledComponents = 0x20` (prefer IPv4 over IPv6).
+  - Fixed the Nov 2025 KB typo `KB5068661` -> `KB5068861`.
+- **Read-Only Safety, Runtime Bugs & Diagnostics**:
+  - Wrapped `Invoke-PlanMode` in a `try/finally` read-only guard so launching Plan Mode from interactive menus can never mutate registry keys.
+  - Added `WOW6432Node` `Client Side Rendering Print Provider` cleanup and checks for 32-bit `splwow64.exe` apps, and guarded Win10 `.GDL` checks behind `UNIDRV.DLL` existence in `-Verify`, `-Analyze`, and `PrinterFixLogon.ps1`.
+  - Fixed WQL backslash crashes on network printer names (`\\Server\Share`) in `Force-PrinterOnline` and `Manage-DefaultPrinter`, switched `Set-SafeReg`/`Remove-SafeReg` to `-LiteralPath`, and fixed `-ErrorAction Stop` propagation in `Set-SafeReg`.
+  - Replaced `schtasks /tr` cmd quoting and `.cmd` credential helpers with UTF-8 self-deleting `.ps1` scripts (`Invoke-SystemVaultCmdKey` & `Inject-CrossUserCredentials`) to preserve special characters in passwords.
+  - Fixed scalar indexing/count bugs in PowerShell 5.1 (`@(...)`), `Force-DefaultPrinterRegistry` device port lookup, `Generate-HtmlLog` directory creation, `Find-RemoteSharedPrinters` async pipe reads and space-aware share parsing, `Start-Troubleshooter` Get Help fallback on Win11 `24H2+`, `Extreme-25H2` missing `Open-Firewall`, and `Get-SystemHealthSummary` / `-Analyze` Win11 `26100+` SMB detection.
+  - Added missing `Show-Help` entries (`91`–`95`), corrected 12 outdated help descriptions, fixed Submenu 4 `[1-6]` prompt, and reset `$script:IsDebugMode` after interactive Debug runs.
+- **Build, Signing & HTML Simulator**:
+  - Enforced explicit `-HashAlgorithm SHA256` in `build/Compile-ToExe.ps1`, removed hardcoded fallback versions in `build/generate_showcase_assets.py`, and aligned `build/Export-ConsoleSvg.ps1` to `Windows 11 Pro 25H2`.
+  - Restricted `/api/*` requests in `docs/documentation.html` to `localhost`/`127.0.0.1` so GitHub Pages runs with zero 404 console errors, synced simulator checks to 51 items with dynamic counters, and refreshed the embedded Base64 `.ps1` payload.
+
 ## [2.4.5] - 2026-12-10
 
 ### Added
@@ -89,7 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Enhanced `Fix-Deep0x00000709`, `PrinterFixReapply.ps1`, and `PrinterFixLogon.ps1` to automatically purge stale network printer connection keys under `HKCU:\Printers\Connections` and `HKU\*\Printers\Connections`, breaking the `0x709` $\leftrightarrow$ `0x00000006` credential loop and clearing hanging SMB sessions (`net use * /delete /y`).
 - **Morning Connection Drops After Cold Boot**:
   - Boot script (`PrinterFixReapply.ps1`) now forces a clean restart of the Spooler service (`Restart-Service spooler -Force`) during startup so boot-time RPC policies take effect immediately.
-  - Added an `ONLOGON` task (`PrinterFixLogonReconnect`) that wakes up the network session (`\\Host\IPC$`) and refreshes Spooler when the user logs in in the morning before Wi-Fi/LAN is fully connected.
+  - Added an `ONLOGON` task (`PrinterFixLogonReconnect`) that wakes up the network session (`\\Host\IPC$`) and refreshes Spooler when the user logs in during the morning before Wi-Fi/LAN is fully connected.
   - Purged temporary `SessionDefaultDevices` registry key and locked `UserSelectedDefault = 1` alongside `LegacyDefaultPrinterMode = 1` across all local user profiles (`HKU\S-1-5-21-*`).
   - Enabled NetBIOS over TCP/IP (`NetbiosOptions = 1`) on active network adapters in `Fix-Network0x00000040`.
   - Disabled network card power saving (Energy Efficient Ethernet / Green Ethernet) and USB Selective Suspend so idle computers don't drop printer connections overnight.
@@ -472,14 +505,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- 70 comprehensive printer sharing diagnostic and repair options for Windows 10/11/Server environments.
+- 70 printer sharing diagnostic and repair options for Windows 10/11/Server environments.
 - Native support for Windows 11 24H2, 25H2, 26H2, and ARM64 (Snapdragon) architectures.
 - Native support for Windows Server 2019, 2022, and 2025.
 - AllFix: 42 automated repair steps executed sequentially via a single command.
 - Extreme Path tailored specifically for Windows 11 Build 26000+.
 - Silent AllFix mode (zero-interaction, unattended execution with forced auto-restart).
 - Interactive contextual help system (`?`, `? <number>`, `? all`).
-- Comprehensive offline HTML documentation with built-in search functionality.
+- Offline HTML documentation with built-in search functionality.
 - Inno Setup compiler integration with automated code signing certificate generation.
 - Build automation script (`Compile-ToExe.ps1`) to compile PS1 source into standalone EXE.
 - Advanced system diagnostics (Print Spooler state, RPC, Windows Defender Firewall, Network Profile).

@@ -22,7 +22,7 @@ if (-not (Get-Module -ListAvailable -Name ps2exe)) {
     Install-Module -Name ps2exe -Force -Scope CurrentUser -AllowClobber
 }
 
-$appVersion = "2.4.2"
+$appVersion = "2.4.6"
 $vMatch = Select-String -Path $SourceFile -Pattern '^\$script:version\s*=\s*["'']([^"'']+)["'']'
 if ($vMatch) {
     $appVersion = $vMatch.Matches[0].Groups[1].Value.Trim()
@@ -51,40 +51,40 @@ if (Test-Path $IconFile) {
 
 try {
     Invoke-ps2exe @ps2exeParams
-    
+
     Write-Host "`nCompilation Successful!" -ForegroundColor Green
     Write-Host "EXE file generated at: $OutputFile" -ForegroundColor Cyan
-    
+
     $docSource = Join-Path $ProjectRoot "docs\documentation.html"
     $docDest = Join-Path $OutputDir "documentation.html"
     if (Test-Path $docSource) {
         Copy-Item $docSource $docDest -Force
         Write-Host "Documentation bundled: $docDest" -ForegroundColor Green
     }
-    
+
     $assetScript = Join-Path $PSScriptRoot "Generate-ShowcaseAssets.ps1"
     if (Test-Path $assetScript) {
         Write-Host "Refreshing showcase assets & dynamic SVGs..." -ForegroundColor Cyan
         & $assetScript
     }
-    
+
     Write-Host "Starting Code Signing..." -ForegroundColor Magenta
     $certName = "khairudinfahmi"
     $cert = Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert | Where-Object Subject -match $certName | Select-Object -First 1
-    
+
     if (-not $cert) {
         Write-Host "Code Signing certificate '$certName' not found. Generating new certificate..." -ForegroundColor Yellow
         $cert = New-SelfSignedCertificate -Subject "CN=$certName" -Type CodeSigningCert -CertStoreLocation "Cert:\CurrentUser\My"
         Write-Host "New certificate generated." -ForegroundColor Green
     }
-    
+
     $cerExportPath = Join-Path $ProjectRoot "assets\publisher.cer"
     Export-Certificate -Cert $cert -FilePath $cerExportPath -Force | Out-Null
     Write-Host "Certificate file exported to: $cerExportPath" -ForegroundColor Cyan
-    
+
     Write-Host "Injecting digital signature into $OutputFile..." -ForegroundColor Cyan
-    $sig = Set-AuthenticodeSignature -FilePath $OutputFile -Certificate $cert -TimestampServer "http://timestamp.sectigo.com"
-    
+    $sig = Set-AuthenticodeSignature -FilePath $OutputFile -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.sectigo.com"
+
     if ($sig.Status -eq "Valid" -or $sig.Status -eq "UnknownError") {
         Write-Host "Signature injected! (Status: $($sig.Status))" -ForegroundColor Green
     } else {
@@ -117,11 +117,11 @@ try {
         Write-Host "Inno Setup compiler found: $isccPath" -ForegroundColor Green
         Write-Host "Compiling setup installer: $issScript (v$appVersion)..." -ForegroundColor Cyan
         & $isccPath "/DMyAppVersion=$appVersion" $issScript
-        
+
         if (Test-Path $installerExe) {
             Write-Host "Installer compiled successfully at: $installerExe" -ForegroundColor Green
             Write-Host "Injecting digital signature into $installerExe..." -ForegroundColor Cyan
-            $sigInstaller = Set-AuthenticodeSignature -FilePath $installerExe -Certificate $cert -TimestampServer "http://timestamp.sectigo.com"
+            $sigInstaller = Set-AuthenticodeSignature -FilePath $installerExe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.sectigo.com"
             if ($sigInstaller.Status -eq "Valid" -or $sigInstaller.Status -eq "UnknownError") {
                 Write-Host "Installer signature injected! (Status: $($sigInstaller.Status))" -ForegroundColor Green
             } else {

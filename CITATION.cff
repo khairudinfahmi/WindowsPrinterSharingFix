@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use or reference this software in technical articles, documentation, or tools, please cite it as below."
 title: "Windows Printer Sharing Fix: PowerShell Tool for Windows Network Printing"
-version: 2.4.5
-date-released: 2026-12-10
+version: 2.4.6
+date-released: 2026-12-29
 url: "https://github.com/khairudinfahmi/WindowsPrinterSharingFix"
 repository-code: "https://github.com/khairudinfahmi/WindowsPrinterSharingFix"
 license: GPL-3.0

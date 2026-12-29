@@ -75,16 +75,18 @@ function Capture-ConsoleOutput {
             [ConsoleColor]$BackgroundColor = [ConsoleColor]::Black,
             [switch]$NoNewline
         )
-        $text = if ($null -eq $Object) { "" } else { [string]$Object }
-        $currentLine.Add([PSCustomObject]@{
-            Text  = $text
-            Color = $ForegroundColor.ToString()
-        })
-        if (-not $NoNewline) {
-            $capturedLines.Add([PSCustomObject]@{
-                Segments = $currentLine.ToArray()
+        process {
+            $text = if ($null -eq $Object) { "" } else { [string]$Object }
+            $currentLine.Add([PSCustomObject]@{
+                Text  = $text
+                Color = $ForegroundColor.ToString()
             })
-            $currentLine.Clear()
+            if (-not $NoNewline) {
+                $capturedLines.Add([PSCustomObject]@{
+                    Segments = $currentLine.ToArray()
+                })
+                $currentLine.Clear()
+            }
         }
     }
 
@@ -261,7 +263,7 @@ function Export-SocialBannerSvg {
 
   <!-- Subtitle -->
   <text x="54" y="196" class="banner-sub">Diagnose &amp; resolve network printer sharing errors:</text>
-  <text x="54" y="218" class="banner-sub">0x0000011b, 0x00000709, 0x00000bc4, 0x00000040.</text>
+  <text x="54" y="218" class="banner-sub">0x0000011b, 0x00000709, 0x00000006, 0x00000bc4, 0x00000040.</text>
 
   <!-- Feature Pills -->
   <!-- Pill 1 -->
@@ -292,7 +294,7 @@ function Export-SocialBannerSvg {
   <rect x="54" y="422" width="460" height="34" rx="8" ry="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>
   <rect x="58" y="426" width="84" height="26" rx="5" ry="5" fill="#334155" stroke="#64748b" stroke-width="1"/>
   <text x="70" y="443" class="pill-badge" fill="#e2e8f0">PLATFORM</text>
-  <text x="152" y="444" class="pill-text">x64, ARM64 &amp; Windows Server 2012-2025</text>
+  <text x="152" y="444" class="pill-text">x64, ARM64 &amp; Windows Server 2016-2025</text>
 
   <!-- GitHub Link with Vector Star -->
   <polygon points="60,578 62,583 67,583 63,586 65,591 60,588 55,591 57,586 53,583 58,583" fill="#facc15"/>
@@ -359,7 +361,7 @@ Write-Host "[*] Dot-sourcing $SourceFile..." -ForegroundColor Yellow
 # Canonical showcase environment for clean, reproducible assets across all machines and CI runners
 $env:COMPUTERNAME   = "DESKTOP-OFFICE01"
 $env:USERNAME       = "Administrator"
-$script:productName = "Windows 11 Pro 24H2"
+$script:productName = "Windows 11 Pro 25H2"
 $script:buildNumber = "26200"
 
 function Get-SystemHealthSummary {

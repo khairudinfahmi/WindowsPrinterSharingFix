@@ -7,6 +7,7 @@ Generates:
 """
 
 import os
+import re
 import sys
 import math
 from PIL import Image, ImageDraw, ImageFont
@@ -14,6 +15,20 @@ from PIL import Image, ImageDraw, ImageFont
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 ASSETS_DIR = os.path.join(PROJECT_ROOT, "assets")
 os.makedirs(ASSETS_DIR, exist_ok=True)
+
+
+def get_script_version():
+    ps1_path = os.path.join(PROJECT_ROOT, "src", "WindowsPrinterSharingFix.ps1")
+    if os.path.exists(ps1_path):
+        try:
+            with open(ps1_path, "r", encoding="utf-8-sig") as f:
+                for line in f:
+                    m = re.match(r'^\$script:version\s*=\s*["\']([^"\']+)["\']', line.strip())
+                    if m:
+                        return m.group(1).strip()
+        except Exception:
+            pass
+    return "2.4.6"
 
 WINDIR = os.environ.get("WINDIR", r"C:\Windows")
 FONTS_DIR = os.path.join(WINDIR, "Fonts")
@@ -81,14 +96,15 @@ def generate_main_menu():
     draw = ImageDraw.Draw(img)
     
     json_path = os.path.join(ASSETS_DIR, "console-lines.json")
-    version_str = "2.4.2"
+    default_version = get_script_version()
+    version_str = default_version
     real_lines = []
     if os.path.exists(json_path):
         try:
             import json
             with open(json_path, "r", encoding="utf-8-sig") as jf:
                 data = json.load(jf)
-                version_str = data.get("version", "2.4.2")
+                version_str = data.get("version", default_version)
                 real_lines = data.get("lines", [])
         except Exception as e:
             print(f"[WARN] Failed to read {json_path}: {e}")
@@ -253,14 +269,15 @@ def generate_social_banner():
     ly = 48
     
     json_path = os.path.join(ASSETS_DIR, "console-lines.json")
-    version_str = "2.4.2"
+    default_version = get_script_version()
+    version_str = default_version
     real_lines = []
     if os.path.exists(json_path):
         try:
             import json
             with open(json_path, "r", encoding="utf-8-sig") as jf:
                 data = json.load(jf)
-                version_str = data.get("version", "2.4.2")
+                version_str = data.get("version", default_version)
                 real_lines = data.get("lines", [])
         except Exception as e:
             print(f"[WARN] Failed to read {json_path}: {e}")
@@ -277,7 +294,7 @@ def generate_social_banner():
     
     # Subtitle
     draw.text((lx, ly), "Diagnose & resolve network printer sharing errors:", font=FONT_SANS_SUB, fill=(203, 213, 225))
-    draw.text((lx, ly + 24), "0x0000011b, 0x00000709, 0x00000bc4, 0x00000040.", font=FONT_SANS_SUB, fill=(148, 163, 184))
+    draw.text((lx, ly + 24), "0x0000011b, 0x00000709, 0x00000006, 0x00000bc4, 0x00000040.", font=FONT_SANS_SUB, fill=(148, 163, 184))
     ly += 65
     
     # Feature Badges (Pure typography badges - ZERO emoji tofu boxes)
@@ -286,7 +303,7 @@ def generate_social_banner():
         ("WIN 11", "24H2 & 26H2 SMB Signing Mitigations", (30, 58, 138), (147, 197, 253), (59, 130, 246)),
         ("SCANNER", "Remote Printer Discovery & 1-Click Port Map", (112, 26, 117), (240, 171, 252), (192, 38, 211)),
         ("BILINGUAL", "English & Bahasa Indonesia Toggle (Key [L])", (133, 77, 14), (253, 224, 71), (202, 138, 4)),
-        ("PLATFORM", "x64, ARM64 & Windows Server 2012-2025", (51, 65, 85), (226, 232, 240), (100, 116, 139))
+        ("PLATFORM", "x64, ARM64 & Windows Server 2016-2025", (51, 65, 85), (226, 232, 240), (100, 116, 139))
     ]
     
     py = ly

@@ -13,7 +13,6 @@
 [CmdletBinding()]
 param()
 
-$ProjectRoot = Split-Path $PSScriptRoot -Parent
 $PythonScript = Join-Path $PSScriptRoot "generate_showcase_assets.py"
 
 Write-Host "==========================================================" -ForegroundColor Cyan

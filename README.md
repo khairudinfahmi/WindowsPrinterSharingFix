@@ -8,7 +8,7 @@
 
   <p>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20%7C%20Server-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Compatibility"></a>
-    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.5"><img src="https://img.shields.io/badge/Release-v2.4.5-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Version"></a>
+    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases"><img src="https://img.shields.io/badge/Version-v2.4.6-10b981?style=for-the-badge&logo=github&logoColor=white" alt="Version"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-6366f1?style=for-the-badge" alt="License"></a>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix"><img src="https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-ea580c?style=for-the-badge" alt="Architecture"></a>
   </p>
@@ -27,7 +27,7 @@
     <a href="#option-1-official-windows-installer-recommended"><b>Download Installer</b></a> •
     <a href="#instant-error-code-quick-lookup-matrix"><b>Instant Error Matrix</b></a> •
     <a href="#option-4-unattended-cli-switches-automation--rmm"><b>CLI Automation</b></a> •
-    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/releases/tag/v2.4.5"><b>Release Notes</b></a>
+    <a href="CHANGELOG.md"><b>Changelog</b></a>
   </p>
 
   <br>
@@ -63,11 +63,11 @@ Supports **Windows 10**, **Windows 11 (24H2, 25H2, 26H2+)**, **ARM64**, and **Wi
    - **Host PC (`[1] -> [3]`)**: For the PC connected directly to the USB printer (opens remote RPC spooler endpoint, sets Private network, opens guest/firewall/WSD access, sets `winprint` + `RAW` for dot-matrix/shared printers, and configures SCM crash recovery).
    - **Client PC (`[1] -> [4]`)**: For client PCs connecting over LAN (sets RPC Named Pipes, clears Point & Print prompts, disables client SMB signing, restores HKCU printer permissions, and clears stale handles).
 5. **Windows 11 24H2 / 25H2 / 26H2 & ARM64 Compatibility**:
-   - Fixes RPC over Named Pipes (`RpcUseNamedPipeProtocol`, `RpcOverNamedPipes`, `RegisterSpoolerRemoteRpcEndPoint`), mandatory SMB Signing blocks (`RequireSecuritySignature = 0`), Workgroup Point & Print locks (`InForest = 0`, `TrustedServers = 0`, `Restricted = 0`), and NTLMv2 fallback.
+   - Configures official Microsoft RPC and printer policies (`RpcUseNamedPipeProtocol = 1`, `RpcProtocols = 7`, `RpcAuthentication = 0`, `RegisterSpoolerRemoteRpcEndPoint = 1`, `CopyFilesPolicy = 2`, `PrintDriverIsolationExecutionPolicy = 0`, `WindowsProtectedPrintMode = 0`), relaxes mandatory SMB Signing (`RequireSecuritySignature = 0`, `EnableSecuritySignature = 0`), aligns Workgroup Point & Print (`InForest = 0`, `TrustedServers = 0`, `Restricted = 0`), and sets NTLMv2 fallback.
    - Repairs corrupted V4 print class drivers on x64 and **ARM64** (`Windows ARM64\Drivers\Version-4`), and copies missing `mscms.dll` into `x64\3` and `W32X86\3` to fix Error `0x0000007e`.
 6. **Win10-to-Win11 Error `0x00000006` & `splwow64` Fix**:
-   - Restores clean Windows 10 V3 driver framework files (`UNIDRV.DLL`, `UNIDRVUI.DLL`, `UNIRES.DLL`, `.GDL`/`.GPD`, `PSCRIPT5.DLL`) from the local DriverStore when overwritten by Windows 11 cumulative updates (`RtlLogUnexpectedCodepath` crash).
-   - Clears stale CSR / LanMan server keys and corrupted `DevModes2` entries, switches dot-matrix printers (such as Epson LX-310) to `winprint` / `RAW`, and disables vendor language monitors that stall remote RPC.
+   - Restores clean Windows 10 V3 driver framework files (`UNIDRV.DLL`, `UNIDRVUI.DLL`, `UNIRES.DLL`, `.GDL`/`.GPD`, `PSCRIPT5.DLL`) from the local DriverStore when overwritten by Windows 11 cumulative updates (`RtlLogUnexpectedCodepath` crash), with automatic logon checks in `PrinterFixLogon.ps1`.
+   - Targets the real `Client Side Rendering Print Provider` registry key (64-bit and `WOW6432Node`), cleans stale CSR/LanMan keys and `DevModes2` entries, switches dot-matrix printers (such as Epson LX-310) to `winprint` / `RAW`, clears Epson language monitors (`Monitor = ""`, `LastServicedBuild = 30000`), and stops locking `E_SM*` status monitors.
 7. **Morning Cold-Boot Reconnect & Overnight Drop Fixes**:
    - Deploys `PrinterFixLogonReconnect` (runs at logon after network readiness), `PrinterFixPostUpdate` (re-applies policies at boot after Windows Updates), and `PrinterFixNetworkWatchdog` (keeps adapters on `Private` with `/du 9999:59` so Windows 11 does not stop it after 24h).
    - Stops Windows from resetting the default printer overnight by clearing `SessionDefaultDevices` and setting `LegacyDefaultPrinterMode = 1` + `UserSelectedDefault = 1` across local user profiles (`HKU\S-1-5-21-*`).
@@ -81,9 +81,29 @@ Supports **Windows 10**, **Windows 11 (24H2, 25H2, 26H2+)**, **ARM64**, and **Wi
     - Scans remote hosts over SMB/RPC with a 1-second non-blocking TCP probe (ports 445/135), copies selected UNC paths to the clipboard, creates Local Ports, and binds a local signed driver automatically.
 11. **CLI Switches & Read-Only Diagnostic Modes**:
     - Supports unattended switches (`-AllFix`, `-ExtremePath`, `-SilentAllFix`, `-Fix0x006`, `-Diagnose`, `-Language EN|ID`, `-NoPause`) with automatic UAC switch forwarding.
-    - Supports read-only modes (`-Verify` for 48 checks, `-Plan` dry-run, `-Analyze` drift check, `-Audit` file export) that run without Administrator rights and return standard exit codes (`0` = OK, `1` = drift/action needed), plus `-Debug` for registry readback logging.
+    - Supports read-only modes (`-Verify` covering 50 checks on Win11 / 51 on Win10, `-Plan` dry-run, `-Analyze` 5-subsystem drift check, `-Audit` file export) that run without Administrator rights and return standard exit codes (`0` = OK, `1` = drift/action needed), plus `-Debug` for registry readback logging.
 12. **Offline HTML Documentation**:
-    - Menu `[9] -> [2]` opens the offline HTML guide (or fetches it automatically when running via `irm | iex`), with the `.ps1` script embedded directly for offline download.
+    - Menu `[9] -> [2]` opens the offline HTML guide (or fetches a version-matched copy automatically when running via `irm | iex`), with the `.ps1` script embedded as Base64 so offline download works over `file://` without `ERR_FILE_NOT_FOUND`.
+13. **Anti-Freeze Execution Engine**:
+    - Disables Windows Console QuickEdit Mode on startup so accidental mouse clicks or touchpad taps do not pause terminal output during automated runs.
+    - Runs external commands (`gpupdate /force /wait:0`, `dism.exe`, `net.exe`, `icacls.exe`, `pnputil.exe`, `gpresult.exe`, `Checkpoint-Computer`) with hard process timeouts, closed stdin, and async pipe reads, and batches Print Spooler restarts with a 15-second stop timeout and force-kill fallback.
+
+---
+
+## What's New in Version 2.4.6
+
+1. **Anti-Freeze Execution Engine (Fixes Random Stalls on Windows 10 & 11)**:
+   - Disables Console QuickEdit Mode (`ENABLE_QUICK_EDIT_MODE`) via Win32 `SetConsoleMode` at startup (guarded for non-interactive/redirected sessions) so clicking the console window no longer freezes script output until pressing `Ctrl+L` or `Enter`.
+   - Added `Invoke-TimedNativeCommand` (closes stdin EOF, reads stdout/stderr asynchronously before `WaitForExit`, kills timed-out processes cleanly) for `gpupdate /force /wait:0`, `dism.exe`, `net.exe`, `nbtstat`, `ipconfig`, `klist`, `arp`, `icacls`, `pnputil`, `gpresult`, `sc.exe`, and child-process `Checkpoint-Computer`.
+   - Added `Invoke-SafeSpoolerControl` (15s timeout + force-kill fallback) and deferred batch restarts (`$script:DeferSpoolerRestart`) so `AllFix`, `ExtremePath`, `Host`, and `Client` presets restart Print Spooler cleanly once at the end instead of 7 times mid-run.
+   - Guards `Enable-WindowsOptionalFeature` / `dism.exe` behind feature state and `TiWorker` checks, and skips NIC EEE/Green Ethernet writes when already `Disabled` to avoid dropping LAN/RDP links.
+2. **Official Microsoft Registry & Late-2026 Update Alignment**:
+   - Fixed Smart App Control path (`Control\CI\Policy\VerifiedAndReputablePolicyState = 0`), Windows Protected Print (`Printers\WPP\WindowsProtectedPrintMode = 0` + removing `WindowsProtectedPrintGroupPolicyState`), RPC auth (`Printers\RPC\RpcAuthentication = 0`, removing non-standard legacy RPC registry values), `Policies\...\Printers\CopyFilesPolicy = 2`, `PrintDriverIsolationExecutionPolicy = 0`, RDP `Wds\rdpwd\fEnablePrintRDR = 1`, `LanmanWorkstation\EnableSecuritySignature = 0`, and IPv4 preference `Tcpip6\DisabledComponents = 0x20`.
+   - Fixed the Nov 2025 KB typo (`KB5068861`), added Dec 2026 `KB5135566` (GDI Spooler crash fix) and Sep 2026 UNIDRV notes in `Manage-WindowsUpdate`, and added Event IDs `215` and `315` in `Parse-PrintEventLog`.
+3. **Read-Only Safety, 5-Subsystem Diagnostics & Runtime Bug Fixes**:
+   - Fixed `Invoke-PlanMode` so launching Plan Mode from the interactive menu always enforces read-only dry-run mode (zero registry writes).
+   - Expanded `-Analyze` with a 5th subsystem (**WPP & Driver Security Policies**), fixed Win11 `26100+` false-green checks in `-Analyze` and the console HUD, added `WOW6432Node` CSR cleanup/verification for 32-bit `splwow64.exe` apps, and guarded Win10 `.GDL` checks when no Unidrv V3 driver is installed.
+   - Fixed WQL backslash crashes on network printer names (`\\Server\Share`), switched `SYSTEM` Vault & cross-user credential helpers to UTF-8 self-deleting `.ps1` scripts, switched `Set-SafeReg`/`Remove-SafeReg` to `-LiteralPath`, added Win11 `24H2+` Get Help troubleshooter support, enforced `SHA-256` Authenticode signing in `build/Compile-ToExe.ps1`, and stopped the GitHub Pages HTML simulator from making `/api/*` requests that logged 404 errors.
 
 ---
 
@@ -93,7 +113,7 @@ Supports **Windows 10**, **Windows 11 (24H2, 25H2, 26H2+)**, **ARM64**, and **Wi
    - Added an end-to-end 6-step fix for Windows 10 clients hitting Error `0x00000006` (`ERROR_INVALID_HANDLE`) or `splwow64.exe - Entry Point Not Found` when printing to Windows 11 24H2/25H2/26H2 (Build `26100+`) shared printers such as Epson LX-310.
    - Available from **Submenu 2 (`[10]`)**, **Submenu 7 (`[6]`)**, code **`96`** / **`fix0x006`**, or via CLI:
      ```powershell
-     .\WindowsPrinterSharingFix.ps1 -Fix0x006 -ServerIP 192.168.11.26 -ShareName epsonlx310sri -DriverName "EPSON LX-310 ESC/P"
+     .\WindowsPrinterSharingFix.ps1 -Fix0x006 -ServerIP 192.168.1.10 -ShareName SharedPrinter -DriverName "EPSON LX-310 ESC/P"
      ```
 2. **OS-Aware `PackagePointAndPrintOnly` Setting**:
    - On **Windows 10 (`Build < 22000`)**, sets `PackagePointAndPrintOnly = 1` across Point & Print fixes, boot/logon tasks, `-Verify`, `-Analyze`, `-Plan`, and GPO checks so Windows 11 24H2+ hosts cannot overwrite Windows 10 `UNIDRV*.DLL` files again over non-package Point and Print.
@@ -110,22 +130,6 @@ Supports **Windows 10**, **Windows 11 (24H2, 25H2, 26H2+)**, **ARM64**, and **Wi
    - `-Analyze` now inspects `HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\ForceGuest` and alerts you when Guest-only mode (`ForceGuest = 1`) maps local accounts to Guest over SMB.
    - Added **Submenu 3 -> `[11]`** to switch cleanly between **Classic (`ForceGuest = 0`)** and **Guest only (`ForceGuest = 1`)** after backing up LSA, plus an interactive prompt in Host Repair (`1 -> 3`) while leaving `AllFix` / `-SilentAllFix` non-mutating.
    - Improved `Backup-Registry` with atomic `*.orig.reg` snapshots + `-LsaOnly` rollback support, and suppressed raw object console output in interactive Verify/Analyze/Audit menus.
-
----
-
-## What's New in Version 2.4.4
-
-1. **Fixed Client Side Rendering (CSR) Registry Key Path**:
-   - Updated all CSR cleanup and verification routines to target the real Windows Spooler key: `HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Providers\Client Side Rendering Print Provider` (singular).
-   - Sets `RemovePrintersAtLogoff = 0` on the real key, clears stale server entries under it, and deletes any leftover plural `...Print Providers` key created by older scripts.
-2. **Epson & Dot-Matrix Language Monitor Fix**:
-   - Clears `Monitor = ""` and sets `LastServicedBuild = 30000` under `HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Drivers\Version-3\<DriverName>` for Epson and dot-matrix/POS drivers so modules like `EPSON SIDM BS64MonitorB` stop hanging remote RPC print jobs.
-3. **Kill `E_SM*` Background Monitor Processes**:
-   - Added `E_SM*` (Epson Status Monitor) to process termination in Spooler Reset, `Repair-Deep0x00000006AndV3Driver`, and logon tasks so polling processes do not lock print queues.
-4. **Logon UNIDRV Check**:
-   - Added a Windows 10 logon check in `PrinterFixLogon.ps1` to restore native `UNIDRV` DLLs from DriverStore if overwritten by Windows 11.
-5. **Offline `.ps1` Download in `documentation.html`**:
-   - Embedded the `.ps1` script as Base64 inside `documentation.html` so clicking **Download .PS1 Script** works offline via `file://` without `ERR_FILE_NOT_FOUND`.
 
 ---
 
@@ -167,9 +171,9 @@ Run fixes or read-only checks directly from the command line:
 .\WindowsPrinterSharingFix.exe -ExtremePath
 
 # Fix Win10-to-Win11 Error 0x00000006 & bind a Local Port printer unattended
-.\WindowsPrinterSharingFix.exe -Fix0x006 -ServerIP 192.168.11.26 -ShareName epsonlx310sri -DriverName "EPSON LX-310 ESC/P"
+.\WindowsPrinterSharingFix.exe -Fix0x006 -ServerIP 192.168.1.10 -ShareName SharedPrinter -DriverName "EPSON LX-310 ESC/P"
 
-# Quick read-only check of 48 registry keys, services, handles, and tasks
+# Quick read-only check of 50+ registry keys, services, handles, and tasks (50 on Win11, 51 on Win10)
 .\WindowsPrinterSharingFix.exe -Verify
 
 # Dry-run of ALLFIX without modifying anything
@@ -214,13 +218,18 @@ Match your Windows printer error code to its cause and the matching module or CL
 | **0x80070035** | *The network path was not found* | Function Discovery (`FDResPub`, `fdPHost`) or SSDP services stopped. | Run `[04]` or `[20]` (Starts discovery services) |
 | **0x000006d1** | *Windows cannot connect to the printer (0x000006d1)* | Client-Side Rendering (CSR) / EMF despooling mismatch between host and client. | Run `[05]` (Sets `ForceCSREMFDespooling = 0` & `RemovePrintersAtLogoff = 0`) |
 | **0x80070005** | *Access is denied* | Missing NTFS permissions on `C:\Windows\System32\Spool\Printers`. | Run `[06]` (Grants `S-1-1-0` Everyone ACL on spool folder) |
-| **0x00000002** | *The system cannot find the file specified* | `CopyFilesPolicy` blocking remote driver copy from the host PC. | Run `[08]` (Sets `CopyFilesPolicy = 1` & `UseSharedSpooler = 1`) |
+| **0x00000002** | *The system cannot find the file specified* | `CopyFilesPolicy` blocking remote driver copy from the host PC. | Run `[08]` (Sets `Policies\...\Printers\CopyFilesPolicy = 2`) |
 | **0x0000007e** | *The specified module could not be found* | Missing `mscms.dll` or 32-bit/64-bit RPC driver mismatch. | Run `[09]` (Restores `mscms.dll` & sets architecture keys) |
+| **0x00000057** (Error 87) | *The parameter is incorrect* | Workgroup Point & Print `InForest`/`TrustedServers` lock or Win11 25H2/26H2 Add-Printer bug. | Run `[56]` or Local Port UNC Mapping `[86]` |
+| **0x000006ba** / **0x000006be** | *The RPC server is unavailable* / *The remote procedure call failed* | `RpcSs`/`Spooler` stopped, firewall blocking TCP 135/445, or broken Spooler driver crash (also fixed by Dec 2026 `KB5135566`). | Run `[31]`, `[32]`, `[14]`, or `[69]` |
+| **0x00000003** | *The system cannot find the path specified* | Corrupted V3 driver files or missing local spool path after Win10/Win11 driver mismatch. | Run `[96]` (`-Fix0x006`) or `[86]` |
+| **0x0000052e** | *The user name or password is incorrect* | Host `Lsa\ForceGuest = 1` forcing local accounts to Guest, or stale cached credentials. | Run `Submenu 3 -> [11]` on Host, or `[60]` / `[61]` on Client |
+| **WPP / Smart App Control** | *Blocked third-party V3/V4 driver install on Win11 24H2+* | Windows Protected Print Mode (`WindowsProtectedPrintMode = 1`) or Smart App Control (`CI\Policy`) blocking vendor drivers. | Run `[59]` (WPP) and `[55]` (SAC), or `[83]` Extreme Path |
 | **Morning Disconnection** | *Printer offline after morning boot* | Print Spooler started before Wi-Fi/DHCP finished connecting. | Run `.\WindowsPrinterSharingFix.exe -AllFix` (adds `PrinterFixLogonReconnect`) |
 
 ---
 
-## Menu & Submenu Reference (v2.4.5)
+## Menu & Submenu Reference (v2.4.6)
 
 The console provides **96 direct module codes (`1`–`96`)**, grouped into 8 submenus plus built-in help:
 
@@ -231,7 +240,7 @@ The console provides **96 direct module codes (`1`–`96`)**, grouped into 8 sub
 ```text
 ======================================================================================
    WINDOWS PRINTER SHARING FIX  |  Windows Network Printer Repair Tool
-   Version: 2.4.5  |  System: WINDOWS 11 PRO 24H2 26200 64-BIT
+   Version: 2.4.6  |  System: WINDOWS 11 PRO 25H2 26200 64-BIT
    Computer: DESKTOP-OFFICE01  |  User: Administrator
    STATUS: Spooler [RUNNING] | Network [PRIVATE] | SMB Signing [OK] | Pass Sharing [OFF]
 ======================================================================================
@@ -275,13 +284,13 @@ Individual fixes mapped to specific Windows network printing error codes.
 | # | Menu Option | Code | What It Fixes |
 | :---: | :--- | :---: | :--- |
 | **1** | **Error 0x0000011b - Patch RPC Authentication Block (RpcAuthnLevelPrivacy)** | `[01]` | Sets `RpcAuthnLevelPrivacyEnabled = 0` under `Control\Print` (`CVE-2021-1678`). |
-| **2** | **Error 0x00000709 / 0x00000006 - Network Printer Connection & Invalid Handle (Point and Print / RPC)** | `[02]` | Applies RPC Named Pipes + Point & Print policies, clears stale CSR/HKCU handles, sets `CopyFilesPolicy = 1`, and restores Win10 UNIDRV files. |
+| **2** | **Error 0x00000709 / 0x00000006 - Network Printer Connection & Invalid Handle (Point and Print / RPC)** | `[02]` | Applies RPC Named Pipes + Point & Print policies, clears stale CSR (64-bit & `WOW6432Node`)/HKCU handles, sets `CopyFilesPolicy = 2`, and restores Win10 UNIDRV files. |
 | **3** | **Error 0x00000bc4 - No Printers Were Found (Enforce RPC Named Pipes)** | `[03]` | Sets `RpcUseNamedPipeProtocol = 1` and `RpcProtocols = 7`, then restarts Spooler. |
 | **4** | **Error 0x80070035 - Network Path Not Found (Initialize Discovery Services)** | `[04]` | Sets `fdPHost`, `FDResPub`, `SSDPSRV`, and `upnphost` to Automatic and starts them. |
 | **5** | **Error 0x000006d1 - Disable Client-Side Rendering (CSR)** | `[05]` | Sets `ForceCSREMFDespooling = 0`, sets `RemovePrintersAtLogoff = 0` on `Client Side Rendering Print Provider`, and restarts Spooler. |
 | **6** | **Error 0x80070005 - Access Denied to Spooler Folder (Reset Universal ACL Permissions)** | `[06]` | Resets NTFS ACLs on `C:\Windows\System32\Spool\Printers` and grants Full Control to `S-1-1-0` (Everyone). |
 | **7** | **Error 0x00000040 - Network Name Is No Longer Available (KeepConn & Ports)** | `[07]` | Sets `KeepConn = 65535`, extends session timeout to 300s, enables NetBIOS over TCP/IP, and checks `win32spl.dll`. |
-| **8** | **Error 0x00000002 - Driver File Copy Policy Block (CopyFilesPolicy Ingestion)** | `[08]` | Sets `CopyFilesPolicy = 1` and `UseSharedSpooler = 1` so clients can copy driver files from the host. |
+| **8** | **Error 0x00000002 - Driver File Copy Policy Block (CopyFilesPolicy Ingestion)** | `[08]` | Sets `Policies\...\Printers\CopyFilesPolicy = 2` so clients can download queue-specific driver files from the host. |
 | **9** | **Error 0x0000007e - RPC Driver Bitness Mismatch (32-bit & 64-bit Systems)** | `[09]` | Restores missing `mscms.dll` into `x64\3` / `W32X86\3` and sets cross-architecture compatibility keys. |
 | **10** | **Error 0x00000006 / splwow64 - Win10-to-Win11 UNIDRV Restore & Local-Port Fix** | `[96]` | Stops `Spooler`/`splwow64`/`PrintIsolationHost`/`E_SM*`, restores all 10 Win10 UNIDRV/GDL files, deletes `Old\` and `*.BUD`, cleans target CSR server cache, sets `PackagePointAndPrintOnly = 1` on Win10, validates signed local driver `InfPath`, binds Local Port printer, and verifies live via `Get-PrintConfiguration`. |
 
@@ -300,7 +309,7 @@ Network profile, SMB signing, discovery services, and firewall rules.
 | **6** | **Enable Automatic Device Discovery (mDNS, LLMNR, and WSD Discovery)** | `[20] & [30]` | Starts Windows discovery services so shared printers show up in Network Explorer. |
 | **7** | **Set Network Provider Order & Resolve Virtual Hyper-V/WSL Conflicts** | `[18] & [23]` | Moves `LanmanWorkstation` to the top of network provider order and avoids virtual switch routing conflicts. |
 | **8** | **Total Network & DNS Cache Refresh (Flush DNS, NetBIOS & SMB Session Purge)** | `[10] & [27]` | Flushes DNS cache, re-registers DNS, runs `nbtstat -RR`, and clears stale SMB sessions safely without kernel resets. |
-| **9** | **Disable IPv6 Protocol Stack (Use if office LAN is pure IPv4)** | `[19]` | Disables IPv6 bindings on adapters in IPv4-only offices to prevent resolution delays. |
+| **9** | **Disable IPv6 Protocol Stack (Use if office LAN is pure IPv4)** | `[19]` | Sets `Tcpip6\Parameters\DisabledComponents = 0x20` to prefer IPv4 over IPv6 in IPv4-only offices without breaking core Windows components. |
 | **10** | **Install IPP / Mopria Sharing Foundation & Legacy LPR/LPD Protocols** | `[22] & [24]` | Enables Internet Printing Client (IPP) and LPR/LPD features for network MFPs and legacy print servers. |
 | **11** | **Switch local sharing mode (Classic / Guest only)** | `3 -> 11` | Checks `Lsa\ForceGuest` and lets you switch between Classic (`0`, named local accounts) and Guest only (`1`) with automatic LSA-only backup/rollback. |
 
@@ -316,7 +325,7 @@ Spooler crashes, jammed print queues, service dependencies, and auto-restart rec
 | **3** | **Deploy / Remove Spooler Watchdog Scheduled Task** | `[36] & [90]` | Toggles the optional 5-minute `SpoolerWatchdog` task on or off (`[90]`). |
 | **4** | **Repair & Reset Spooler Registry Dependencies (RPCSS & HTTP)** | `[35] & [38]` | Resets `DependOnService` to defaults (`RPCSS`, `http`) so third-party entries cannot stop Spooler from starting. |
 | **5** | **Restart Core System RPC & DCOM Services** | `[32]` | Checks and starts `RpcSs` and `DcomLaunch` to fix *"The RPC server is unavailable"*. |
-| **6** | **Restart Remote Spooler Service on Target Computer** | `[33]` | Restarts Print Spooler on a remote PC over WinRM/DCOM. |
+| **6** | **Restart Remote Spooler Service on Target Computer** | `[33]` | Restarts Print Spooler on a remote PC via Windows SCM/RPC (`sc.exe \\target`). |
 
 ---
 
@@ -326,15 +335,15 @@ Driver locks, orphaned packages, ghost copies, browser printing, and default pri
 | # | Menu Option | Code | Description |
 | :---: | :--- | :---: | :--- |
 | **1** | **Force-Kill Locking Driver Processes ('Driver is in use')** | `[44]` | Ends `splwow64.exe`, `printfilterpipelinesvc.exe`, and `PrintIsolationHost.exe` so locked driver files can be removed or updated. |
-| **2** | **Disable Print Driver Isolation (Prevent separate process crashes)** | `[40]` | Sets `IsolationPolicy = 0` under `Control\Print` to stop driver sandbox crashes. |
+| **2** | **Disable Print Driver Isolation (Prevent separate process crashes)** | `[40]` | Sets `PrintDriverIsolationExecutionPolicy = 0` under `Policies\Windows NT\Printers` to stop driver sandbox crashes. |
 | **3** | **Clean Stale & Corrupted Drivers (Driver Sweeper via pnputil)** | `[43]` | Removes orphaned OEM printer packages via `pnputil` while skipping drivers used by installed printers. |
 | **4** | **Remove Ghost & Duplicate USB Printers (Copy 1, Copy 2, dead ports)** | `[45] & [46]` | Cleans duplicate "Copy 1/2" printers and unused virtual USB ports. |
-| **5** | **Repair Universal V4 Print Class Drivers & Switch PCL / PostScript Mode** | `[41] & [42]` | Repairs V4 class drivers (x64 & ARM64) and switches rendering mode between RAW, PCL, and PostScript. |
+| **5** | **Repair Universal V4 Print Class Drivers & Switch PCL / PostScript Mode** | `[41] & [42]` | Repairs V4 class drivers (x64 & ARM64) and switches rendering mode between PCL and PostScript. |
 | **6** | **Fix Web Browser Printing (Chrome/Edge Sandbox & Modern UWP Apps)** | `[47] & [49]` | Fixes frozen print preview dialogs in Chrome, Edge, and UWP apps. |
 | **7** | **Reinstall Windows Virtual Built-in Printers (Microsoft Print to PDF / XPS)** | `[48]` | Re-enables missing *Microsoft Print to PDF* and *Microsoft XPS Document Writer*. |
 | **8** | **Lock Default Printer Permanently (Prevent automatic location switching)** | `[50] & [51]` | Sets `LegacyDefaultPrinterMode = 1` and locks your default printer in HKCU. |
-| **9** | **Sanitize Printer Share Names (Strip spaces and illegal characters)** | `[53]` | Replaces spaces and invalid symbols in shared printer names with hyphens. |
-| **10** | **Open Print Server Properties Management Console** | `[39]` | Opens `printui.exe /s2` to view or edit drivers, ports, and custom paper forms. |
+| **9** | **Sanitize Printer Share Names (Strip spaces and illegal characters)** | `[53]` | Replaces spaces and invalid symbols in shared printer names with underscores (`_`). |
+| **10** | **Open Print Server Properties Management Console** | `[39]` | Opens `printmanagement.msc` (or `printui.exe /s /t2`) to view or edit drivers, ports, and custom paper forms. |
 | **11** | **Force-Uninstall Specific Problematic Printer** | `[46]` | Force-removes a stuck printer queue via `printui` and registry cleanup. |
 
 ---
@@ -379,7 +388,7 @@ Registry backups, rollback, connectivity checks, and read-only diagnostic modes.
 
 | # | Menu Option | Code | Description |
 | :---: | :--- | :---: | :--- |
-| **1** | **Backup Printer & Network Registry (Always Recommended Before Fixes)** | `[64]` | Exports 5 registry hives (`Print`, `PrintersPolicy`, `LanmanWorkstation`, `LanmanServer`, `Lsa`) to `C:\WindowsPrinterSharingFixBackup`. |
+| **1** | **Backup Printer & Network Registry (Always Recommended Before Fixes)** | `[64]` | Exports 7 registry hives (`Print`, `PrintersPolicy`, `LanmanWorkstation`, `LanmanServer`, `Lsa`, `HKCUPrinters`, `PoliciesSystem`) to `C:\WindowsPrinterSharingFixBackup`. |
 | **2** | **Rollback Registry from Previous Backup Snapshot** | `[65]` | Restores exported `.reg` backups and removes script-added policy keys and scheduled tasks. |
 | **3** | **Create System Restore Point for System Rollback** | `[66]` | Creates a Windows System Restore Point before major changes. |
 | **4** | **Scan & Repair System Files (SFC /scannow & DISM)** | `[67]` | Runs `sfc /scannow` and `dism /online /cleanup-image /restorehealth`. |
@@ -392,8 +401,8 @@ Registry backups, rollback, connectivity checks, and read-only diagnostic modes.
 | **11** | **Open Windows Services Console (services.msc)** | `[72]` | Opens `services.msc`. |
 | **12** | **Open Repair Execution Log File (Log Manager)** | `[75]` | Opens `C:\WindowsPrinterSharingFixLog.txt` in Notepad. |
 | **13** | **Quick System Diagnostics Audit** | `[77]` | Prints a quick check of Spooler, network profile, SMB signing, and password sharing. |
-| **14** | **Verify Mode - Quick Verification of All 48 Fix Values (Read-Only)** | `[91]` | Checks all 48 expected registry keys, handles, V3 DLLs, services, and tasks without changing anything. |
-| **15** | **Analyze Mode - Drift & Root-Cause Analysis (Read-Only)** | `[92]` | Inspects RPC, Point & Print, handles/V3 drivers, SMB/network, and lists targeted next steps. |
+| **14** | **Verify Mode - Quick Verification of 50+ Fix Values (Read-Only)** | `[91]` | Checks 50+ expected registry keys, handles, V3 DLLs, services, and tasks (50 on Win11, 51 on Win10) without changing anything. |
+| **15** | **Analyze Mode - Drift & Root-Cause Analysis (Read-Only)** | `[92]` | Inspects 5 subsystems (RPC, Point & Print, handles/V3 drivers, SMB/network, WPP/driver security) and lists targeted next steps. |
 | **16** | **Audit Mode - Full System Audit & Export Report (Read-Only)** | `[93]` | Exports OS build, registry checks, installed printers, driver `InfPath` list, V3 spool files, and recent PrintService errors to `C:\WindowsPrinterSharingFixBackup\Audit_*.txt`. |
 | **17** | **Plan Mode - Dry-Run Simulation of ALLFIX (Read-Only)** | `[94]` | Shows `[PLAN-OK]`, `[PLAN-CHANGE]`, and `[PLAN-REMOVE]` for all target keys with zero writes. |
 
@@ -407,7 +416,7 @@ Built-in guides, offline documentation, OS detection, and Windows troubleshooter
 | **1** | **Show Quick Guide & Office Troubleshooting Flow** | `[Help]` | Shows a quick troubleshooting checklist in the console. |
 | **2** | **Open Offline HTML Documentation in Browser** | `[HTML]` | Opens `docs/documentation.html` in your default browser (downloads automatically if running via `irm | iex`). |
 | **3** | **Detect Current Windows Version & Architecture** | `[73]` | Displays Windows edition, build number, and architecture (x64 / ARM64). |
-| **4** | **Run Windows Built-in Printer Troubleshooter (msdt)** | `[70]` | Launches Microsoft's built-in printer troubleshooter (`msdt.exe`). |
+| **4** | **Run Windows Built-in Printer Troubleshooter (Get Help / msdt)** | `[70]` | Launches the Get Help Printer Troubleshooter on Windows 11 24H2+ or `msdt.exe` on Windows 10. |
 
 ---
 
@@ -415,8 +424,8 @@ Built-in guides, offline documentation, OS detection, and Windows troubleshooter
 
 When you run **ALLFIX `[84]`** or **Extreme Path `[83]`**, the tool sets up backup and startup tasks so fixes survive reboots and Windows Updates:
 
-1. **Pre-Change Registry Backup**: Exports 5 registry hives to `C:\WindowsPrinterSharingFixBackup` (preserving original `*.orig.reg` snapshots) before modifying anything.
-2. **Group Policy Refresh (`gpupdate /force`)**: Refreshes local policy cache before writing registry overrides.
+1. **Pre-Change Registry Backup**: Exports 7 registry hives to `C:\WindowsPrinterSharingFixBackup` (preserving original `*.orig.reg` snapshots) before modifying anything.
+2. **Group Policy Refresh (`gpupdate /force /wait:0`)**: Refreshes local policy cache with a 15-second timeout before writing registry overrides.
 3. **Startup & Logon Tasks**:
    - `PrinterFixPostUpdate` (on system boot): Re-applies RPC, SMB guest, and OS-aware Point & Print policies if a Windows Update resets them, without wiping existing user printer connections.
    - `PrinterFixLogonReconnect` (on user logon): Waits for network readiness, keeps the network Private, locks `LegacyDefaultPrinterMode = 1`, clears Epson monitor locks, and restores native Win10 UNIDRV/GDL files if overwritten by Win11.
