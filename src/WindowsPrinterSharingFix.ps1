@@ -62,6 +62,15 @@ try {
     }
 } catch {}
 
+function ConvertTo-Win32QuotedArg {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyString()][string]$Value)
+    if ($null -eq $Value) { return '""' }
+    $escaped = ($Value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
 # WOW64 Guard: If running in 32-bit PowerShell on 64-bit OS, relaunch via 64-bit PowerShell (Sysnative)
 # Prevents HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print from being silently redirected to Wow6432Node
 if ([Environment]::Is64BitOperatingSystem -and (-not [Environment]::Is64BitProcess) -and (-not $script:isExe)) {
@@ -69,13 +78,13 @@ if ([Environment]::Is64BitOperatingSystem -and (-not [Environment]::Is64BitProce
     if (Test-Path $sysNativePs) {
         $myPath = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }
         if ($myPath) {
-            $relaunchArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$myPath`"")
+            $relaunchArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (ConvertTo-Win32QuotedArg $myPath))
             foreach ($kvp in $PSBoundParameters.GetEnumerator()) {
                 if ($kvp.Value -is [switch]) {
                     if ($kvp.Value.IsPresent) { $relaunchArgs += "-$($kvp.Key)" }
                 } else {
                     $relaunchArgs += "-$($kvp.Key)"
-                    $relaunchArgs += "`"$($kvp.Value -replace '"', '\"')`""
+                    $relaunchArgs += (ConvertTo-Win32QuotedArg ([string]$kvp.Value))
                 }
             }
             $relProc = Start-Process -FilePath $sysNativePs -ArgumentList ($relaunchArgs -join " ") -Wait -NoNewWindow -PassThru
@@ -627,12 +636,11 @@ function Invoke-SystemVaultCmdKey {
         $taskName = "PrinterCredSystemInject_$randTag"
 
         $netCred  = $Credential.GetNetworkCredential()
-        $escUser  = $netCred.UserName -replace "'", "''"
-        $escPass  = $netCred.Password -replace "'", "''"
         $cmdLines = @()
         foreach ($t in $Targets) {
-            $escTgt = $t -replace "'", "''"
-            $cmdLines += "& cmdkey.exe ('/add:' + '$escTgt') ('/user:' + '$escUser') ('/pass:' + '$escPass') > `$null 2>&1"
+            $ckArgs  = "{0} {1} {2}" -f (ConvertTo-Win32QuotedArg "/add:$t"), (ConvertTo-Win32QuotedArg "/user:$($netCred.UserName)"), (ConvertTo-Win32QuotedArg "/pass:$($netCred.Password)")
+            $escArgs = $ckArgs -replace "'", "''"
+            $cmdLines += "`$psi = New-Object System.Diagnostics.ProcessStartInfo('cmdkey.exe', '$escArgs'); `$psi.UseShellExecute = `$false; `$psi.CreateNoWindow = `$true; `$p = [System.Diagnostics.Process]::Start(`$psi); if (`$p) { [void]`$p.WaitForExit(8000) }"
         }
         $psContent = @(
             '$ErrorActionPreference = ''SilentlyContinue'''
@@ -641,12 +649,12 @@ function Invoke-SystemVaultCmdKey {
         ) -join "`r`n"
 
         Set-Content -LiteralPath $sysPs1 -Value $psContent -Encoding UTF8 -Force -ErrorAction Stop
-        $trCmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$sysPs1`""
-        $cRes = Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/create /tn `"$taskName`" /tr `"$($trCmd -replace '"', '\"')`" /sc once /st 00:00 /ru `"SYSTEM`" /rl HIGHEST /f" -TimeoutMs 10000
+        $trCmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $(ConvertTo-Win32QuotedArg $sysPs1)"
+        $cRes = Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/create /tn $(ConvertTo-Win32QuotedArg $taskName) /tr $(ConvertTo-Win32QuotedArg $trCmd) /sc once /st 00:00 /ru `"SYSTEM`" /rl HIGHEST /f" -TimeoutMs 10000
         if (-not $cRes.TimedOut -and $cRes.ExitCode -eq 0) {
-            [void](Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/run /tn `"$taskName`"" -TimeoutMs 10000)
+            [void](Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/run /tn $(ConvertTo-Win32QuotedArg $taskName)" -TimeoutMs 10000)
             Start-Sleep -Seconds 2
-            [void](Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/delete /tn `"$taskName`" /f" -TimeoutMs 10000)
+            [void](Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/delete /tn $(ConvertTo-Win32QuotedArg $taskName) /f" -TimeoutMs 10000)
             return $true
         }
         return $false
@@ -697,10 +705,10 @@ function Restart-Elevated {
     if ($script:IsPlanMode)    { $forwardArgs += "-Plan" }
     if ($script:IsVerifyMode)  { $forwardArgs += "-Verify" }
     if ($Fix0x006)             { $forwardArgs += "-Fix0x006" }
-    if ($ServerIP)             { $forwardArgs += "-ServerIP `"$($ServerIP -replace '"', '\"')`"" }
-    if ($ShareName)            { $forwardArgs += "-ShareName `"$($ShareName -replace '"', '\"')`"" }
-    if ($PrinterName)          { $forwardArgs += "-PrinterName `"$($PrinterName -replace '"', '\"')`"" }
-    if ($DriverName)           { $forwardArgs += "-DriverName `"$($DriverName -replace '"', '\"')`"" }
+    if ($ServerIP)             { $forwardArgs += "-ServerIP $(ConvertTo-Win32QuotedArg $ServerIP)" }
+    if ($ShareName)            { $forwardArgs += "-ShareName $(ConvertTo-Win32QuotedArg $ShareName)" }
+    if ($PrinterName)          { $forwardArgs += "-PrinterName $(ConvertTo-Win32QuotedArg $PrinterName)" }
+    if ($DriverName)           { $forwardArgs += "-DriverName $(ConvertTo-Win32QuotedArg $DriverName)" }
     if ($script:NoPause)       { $forwardArgs += "-NoPause" }
 
     if ($script:isExe) {
@@ -710,7 +718,7 @@ function Restart-Elevated {
     else {
         $targetScript = if ($PSCommandPath) { $PSCommandPath } elseif ($MyInvocation.MyCommand.Path) { $MyInvocation.MyCommand.Path } else { "" }
         if ($targetScript) {
-            $cmdArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$targetScript`""
+            $cmdArgs = "-NoProfile -ExecutionPolicy Bypass -File $(ConvertTo-Win32QuotedArg $targetScript)"
             if ($forwardArgs.Count -gt 0) { $cmdArgs += " " + ($forwardArgs -join " ") }
             Start-Process powershell -Verb RunAs -ArgumentList $cmdArgs
         } else {
@@ -1671,14 +1679,16 @@ if ($spState -and $spState.Status -ne 'Running') { Start-Service spooler -EA Sil
 '@
         Set-Content -Path $scriptPath -Value $fixScript -Encoding UTF8 -Force
 
-        $cmd = "powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
+        $cmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $(ConvertTo-Win32QuotedArg $scriptPath)"
 
         # Deploy boot-time auto-reapply task (ONSTART)
-        & schtasks.exe /create /tn "PrinterFixPostUpdate" /tr $cmd /sc onstart /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "schtasks ONSTART returned exit code $LASTEXITCODE" }
+        $resOnStart = Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/create /tn `"PrinterFixPostUpdate`" /tr $(ConvertTo-Win32QuotedArg $cmd) /sc onstart /ru `"SYSTEM`" /rl HIGHEST /f" -TimeoutMs 10000
+        if ($resOnStart.TimedOut -or $resOnStart.ExitCode -ne 0) {
+            throw "schtasks ONSTART returned exit code $($resOnStart.ExitCode): $($resOnStart.StdErr.Trim())"
+        }
 
         # Clean up legacy daily 10 AM task if present
-        & schtasks.exe /delete /tn "PrinterFixDaily" /f > $null 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/delete /tn `"PrinterFixDaily`" /f" -TimeoutMs 10000)
 
         try {
             $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -1779,19 +1789,19 @@ try {
 '@
         Set-Content -Path $logonScriptPath -Value $logonScript -Encoding UTF8 -Force
 
-        $logonCmd = "powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$logonScriptPath`""
-        & schtasks.exe /create /tn "PrinterFixLogonReconnect" /tr $logonCmd /sc onlogon /rl HIGHEST /f > $null 2>&1
-        if ($LASTEXITCODE -eq 0) {
+        $logonCmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $(ConvertTo-Win32QuotedArg $logonScriptPath)"
+        $resLogon = Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/create /tn `"PrinterFixLogonReconnect`" /tr $(ConvertTo-Win32QuotedArg $logonCmd) /sc onlogon /rl HIGHEST /f" -TimeoutMs 10000
+        if (-not $resLogon.TimedOut -and $resLogon.ExitCode -eq 0) {
             try {
                 $ls = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
                 Set-ScheduledTask -TaskName "PrinterFixLogonReconnect" -Settings $ls -ErrorAction SilentlyContinue | Out-Null
             } catch {}
         }
 
-        # --- 3. Periodic Watchdog Task ---
-        $watchdogCmd = "powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"Get-NetConnectionProfile -EA SilentlyContinue | Where-Object { `$_.NetworkCategory -eq 'Public' } | Set-NetConnectionProfile -NetworkCategory Private -EA SilentlyContinue`""
-        & schtasks.exe /create /tn "PrinterFixNetworkWatchdog" /tr $watchdogCmd /sc minute /mo 15 /du 9999:59 /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
-        if ($LASTEXITCODE -eq 0) {
+        # --- 3. Periodic Watchdog Task (quote-free single-line under 261-char schtasks /tr limit) ---
+        $watchdogCmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"Get-NetConnectionProfile -NetworkCategory Public -EA SilentlyContinue | Set-NetConnectionProfile -NetworkCategory Private -EA SilentlyContinue; exit 0`""
+        $resWatchdog = Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/create /tn `"PrinterFixNetworkWatchdog`" /tr $(ConvertTo-Win32QuotedArg $watchdogCmd) /sc minute /mo 15 /du 9999:59 /ru `"SYSTEM`" /rl HIGHEST /f" -TimeoutMs 10000
+        if (-not $resWatchdog.TimedOut -and $resWatchdog.ExitCode -eq 0) {
             try {
                 $ws = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
                 Set-ScheduledTask -TaskName "PrinterFixNetworkWatchdog" -Settings $ws -ErrorAction SilentlyContinue | Out-Null
@@ -2082,9 +2092,8 @@ function Backup-Registry {
             $outFile = Join-Path $script:backupDir $hive.File
             $origFile = Join-Path $script:backupDir $hive.OrigFile
             if (Test-Path $hive.RegPath) {
-                $global:LASTEXITCODE = 0
-                & reg.exe export "$($hive.Path)" "$outFile" /y > $null 2>&1
-                if ($global:LASTEXITCODE -eq 0) {
+                $regExpRes = Invoke-TimedNativeCommand -FilePath "reg.exe" -Arguments "export $(ConvertTo-Win32QuotedArg $hive.Path) $(ConvertTo-Win32QuotedArg $outFile) /y" -TimeoutMs 15000
+                if (-not $regExpRes.TimedOut -and $regExpRes.ExitCode -eq 0) {
                     try {
                         if (-not (Test-Path $origFile)) {
                             # Publish the first snapshot only after the entire copy succeeds.
@@ -2252,11 +2261,11 @@ function Add-Credential {
             }
         } catch {}
 
-        $safeU = $usr -replace '"', '\"'
-        $safeP = $pass -replace '"', '\"'
+        $argUser = ConvertTo-Win32QuotedArg "/user:$usr"
+        $argPass = ConvertTo-Win32QuotedArg "/pass:$pass"
         foreach ($t in $targets) {
-            $safeT = $t -replace '"', '\"'
-            [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "`"/add:$safeT`" `"/user:$safeU`" `"/pass:$safeP`"" -TimeoutMs 8000)
+            $argAdd = ConvertTo-Win32QuotedArg "/add:$t"
+            [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "$argAdd $argUser $argPass" -TimeoutMs 8000)
         }
         Write-Host "  [+] Credentials committed to Current User Vault ($($targets -join ', '))." -ForegroundColor Green
 
@@ -2286,8 +2295,8 @@ function Clean-Credential {
     if ($del) {
         $del = $del -replace '(?i)^\s*Target:\s*', ''
         try {
-            $safeDel = $del -replace '"', '\"'
-            $delRes = Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "`"/delete:$safeDel`"" -TimeoutMs 8000
+            $argDel = ConvertTo-Win32QuotedArg "/delete:$del"
+            $delRes = Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments $argDel -TimeoutMs 8000
             if (-not $delRes.TimedOut -and $delRes.ExitCode -eq 0) {
                 Write-Log "Credential $del purged." -Type "SUCCESS" -NoConsole
                 Write-Host "  [+] Credential $del successfully purged." -ForegroundColor Green
@@ -2390,9 +2399,8 @@ function Rollback-Registry {
                 if ($entry.RegPath -like "HKLM:\SOFTWARE\Policies\*" -and (Test-Path $entry.RegPath)) {
                     Remove-Item -Path $entry.RegPath -Recurse -Force -ErrorAction SilentlyContinue
                 }
-                $global:LASTEXITCODE = 0
-                & reg.exe import "$filePath" > $null 2>&1
-                if ($global:LASTEXITCODE -eq 0) {
+                $regImpRes = Invoke-TimedNativeCommand -FilePath "reg.exe" -Arguments "import $(ConvertTo-Win32QuotedArg $filePath)" -TimeoutMs 15000
+                if (-not $regImpRes.TimedOut -and $regImpRes.ExitCode -eq 0) {
                     $restoreCount++
                 } else {
                     Write-Log "Warning: Failed to restore $($entry.Label)." -Type "WARNING"
@@ -3027,9 +3035,10 @@ function Fix-SMBSigning {
 
 function Fix-UWPPrinting {
     Write-Log "Bypassing UWP AppContainer Isolation for Microsoft Edge..." -Type "INFO" -NoConsole
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return }
     try {
-        & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.windows.printdialog_cw5n1h2txyewy" 2>&1 | Out-Null
-        & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.microsoftedge_8wekyb3d8bbwe" 2>&1 | Out-Null
+        [void](Invoke-TimedNativeCommand -FilePath "CheckNetIsolation.exe" -Arguments "LoopbackExempt -a -n=`"microsoft.windows.printdialog_cw5n1h2txyewy`"" -TimeoutMs 10000)
+        [void](Invoke-TimedNativeCommand -FilePath "CheckNetIsolation.exe" -Arguments "LoopbackExempt -a -n=`"microsoft.microsoftedge_8wekyb3d8bbwe`"" -TimeoutMs 10000)
         Write-Log "Loopback Isolation explicit exemption granted." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Loopback network isolation for Edge and UWP Apps disabled." -ForegroundColor Green
     }
@@ -3188,10 +3197,11 @@ function Fix-ModernSMB {
 
 function Set-SpoolerRecovery {
     Write-Log "Configuring Print Spooler automatic restart recovery..." -Type "INFO" -NoConsole
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return }
     try {
-        & sc.exe failure spooler reset= 86400 actions= restart/2000/restart/5000/restart/10000 > $null 2>&1
-        & sc.exe failureflag spooler 1 > $null 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "sc.exe returned exit code $LASTEXITCODE" }
+        $r1 = Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "failure spooler reset= 86400 actions= restart/2000/restart/5000/restart/10000" -TimeoutMs 10000
+        $r2 = Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "failureflag spooler 1" -TimeoutMs 10000
+        if ($r1.TimedOut -or $r2.TimedOut -or $r2.ExitCode -ne 0) { throw "sc.exe returned exit code $($r2.ExitCode)" }
         Write-Log "Spooler Auto-Restart Recovery configured (Native Windows SCM: 2s delay)." -Type "SUCCESS" -NoConsole
         Write-Host $(if ($script:lang -eq "EN") { "  [+] Native Spooler crash auto-recovery enabled (Restarts in 2s via Windows SCM, 0% CPU overhead)." } else { "  [+] Pemulihan otomatis crash spooler aktif (Restart dalam 2 detik via Windows SCM, 0% beban CPU)." }) -ForegroundColor Green
     }
@@ -3216,10 +3226,11 @@ function Fix-UACTokenFilter {
 
 function Reset-SpoolerDependency {
     Write-Log "Purging third-party Spooler dependencies..." -Type "INFO" -NoConsole
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return }
     try {
         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Spooler"
         Set-SafeReg -Path $regPath -Name DependOnService -Value @("RPCSS","http") -Type MultiString -Force -ErrorAction SilentlyContinue
-        & sc.exe config spooler depend= RPCSS/http > $null 2>&1
+        [void](Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "config spooler depend= RPCSS/http" -TimeoutMs 10000)
         Write-Log "Dependencies explicitly reset to RPCSS and http (IPP compliant)." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Print Spooler dependencies repaired for modern IPP support." -ForegroundColor Green
     }
@@ -3480,10 +3491,13 @@ function Manage-DefaultPrinter {
 
 function Set-SpoolerWatchdog {
     Write-Log "Injecting Spooler Watchdog Task..." -Type "INFO"
+    if ($script:IsReadOnlyMode -or $script:IsPlanMode) { return }
     try {
-        $cmd = "powershell.exe -WindowStyle Hidden -Command `"`$s = Get-Service spooler -ErrorAction SilentlyContinue; if (`$s -and `$s.Status -ne 'Running'){ Start-Service spooler -ErrorAction SilentlyContinue }`""
-        & schtasks.exe /create /tn "SpoolerWatchdog" /tr $cmd /sc minute /mo 5 /du 9999:59 /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "schtasks returned exit code $LASTEXITCODE" }
+        $cmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"`$s = Get-Service spooler -EA SilentlyContinue; if (`$s -and [int]`$s.Status -ne 4) { Start-Service spooler -EA SilentlyContinue }; exit 0`""
+        $resWd = Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/create /tn `"SpoolerWatchdog`" /tr $(ConvertTo-Win32QuotedArg $cmd) /sc minute /mo 5 /du 9999:59 /ru `"SYSTEM`" /rl HIGHEST /f" -TimeoutMs 10000
+        if ($resWd.TimedOut -or $resWd.ExitCode -ne 0) {
+            throw "schtasks returned exit code $($resWd.ExitCode): $($resWd.StdErr.Trim())"
+        }
 
         # Configure task to run on battery power (disables 0x800710E0 error on laptops)
         try {
@@ -3511,7 +3525,7 @@ function Remove-SpoolerWatchdog {
             "PrinterFixDaily"
         )
         foreach ($tn in $taskNames) {
-            & schtasks.exe /delete /tn $tn /f > $null 2>&1
+            [void](Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/delete /tn $(ConvertTo-Win32QuotedArg $tn) /f" -TimeoutMs 10000)
         }
         foreach ($scriptFile in @("PrinterFixReapply.ps1", "PrinterFixLogon.ps1")) {
             $fullScriptPath = Join-Path $script:backupDir $scriptFile
@@ -4212,9 +4226,9 @@ function Rescue-NetworkProfile {
         if (-not $publicFound) { Write-Host "  [+] All profiles are already Private/Domain. No action needed." -ForegroundColor Green }
         $deployWatchdog = Read-Host "`n  [?] Deploy Network Profile Watchdog (checks every 10 min)? (Y/N)"
         if ($deployWatchdog -match '^[yY]') {
-            $cmd = "powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"Get-NetConnectionProfile -EA SilentlyContinue | Where-Object { `$_.NetworkCategory -eq 'Public' } | Set-NetConnectionProfile -NetworkCategory Private -EA SilentlyContinue`""
-            & schtasks.exe /create /tn "NetworkProfileWatchdog" /tr $cmd /sc minute /mo 10 /du 9999:59 /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
-            if ($LASTEXITCODE -eq 0) {
+            $cmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"Get-NetConnectionProfile -NetworkCategory Public -EA SilentlyContinue | Set-NetConnectionProfile -NetworkCategory Private -EA SilentlyContinue; exit 0`""
+            $resNetWd = Invoke-TimedNativeCommand -FilePath "schtasks.exe" -Arguments "/create /tn `"NetworkProfileWatchdog`" /tr $(ConvertTo-Win32QuotedArg $cmd) /sc minute /mo 10 /du 9999:59 /ru `"SYSTEM`" /rl HIGHEST /f" -TimeoutMs 10000
+            if (-not $resNetWd.TimedOut -and $resNetWd.ExitCode -eq 0) {
                 # Configure task to run on battery power (disables 0x800710E0 error on laptops)
                 try {
                     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -4223,7 +4237,7 @@ function Rescue-NetworkProfile {
                 Write-Log "Network Profile Watchdog deployed (indefinite repetition)." -Type "SUCCESS" -NoConsole
                 Write-Host "  [+] Watchdog deployed. Profile enforced to Private every 10 minutes." -ForegroundColor Green
             } else {
-                Write-Log "Failed to deploy Network Profile Watchdog. schtasks returned exit code $LASTEXITCODE" -Type "ERROR"
+                Write-Log "Failed to deploy Network Profile Watchdog. schtasks returned exit code $($resNetWd.ExitCode)" -Type "ERROR"
             }
         }
     }
@@ -4374,11 +4388,11 @@ function Inject-CrossUserCredentials {
             # For currently active user, inject directly without attempting to load locked NTUSER.DAT
             if ($currentUserSID -and $sid -eq $currentUserSID) {
                 try {
-                    $safeU = $usr -replace '"', '\"'
-                    $safeP = $pass -replace '"', '\"'
+                    $argUser = ConvertTo-Win32QuotedArg "/user:$usr"
+                    $argPass = ConvertTo-Win32QuotedArg "/pass:$pass"
                     foreach ($tgt in $targets) {
-                        $safeT = $tgt -replace '"', '\"'
-                        [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "`"/add:$safeT`" `"/user:$safeU`" `"/pass:$safeP`"" -TimeoutMs 8000)
+                        $argAdd = ConvertTo-Win32QuotedArg "/add:$tgt"
+                        [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "$argAdd $argUser $argPass" -TimeoutMs 8000)
                     }
                     $injected++
                     Write-Log "Injected credentials directly for current active user $userName." -Type "SUCCESS"
@@ -4391,20 +4405,18 @@ function Inject-CrossUserCredentials {
                 $alreadyMounted = Test-Path "Registry::HKEY_USERS\$sid"
                 $loadedByScript = $false
                 if (-not $alreadyMounted) {
-                    $LASTEXITCODE = 0
-                    & reg.exe load "HKU\$sid" "$ntuser" > $null 2>&1
-                    if ($LASTEXITCODE -eq 0) { $loadedByScript = $true }
+                    $loadRes = Invoke-TimedNativeCommand -FilePath "reg.exe" -Arguments "load `"HKU\$sid`" $(ConvertTo-Win32QuotedArg $ntuser)" -TimeoutMs 10000
+                    if (-not $loadRes.TimedOut -and $loadRes.ExitCode -eq 0) { $loadedByScript = $true }
                 }
 
                 if ($alreadyMounted -or $loadedByScript) {
                     try {
-                        # Create self-deleting UTF-8 PowerShell script (preserves $, %, &, |, ^, and Unicode in passwords)
+                        # Create self-deleting UTF-8 PowerShell script (preserves $, %, &, |, ^, ", \, and Unicode in passwords)
                         $credScript = Join-Path $profilePath "PrinterCredFix.ps1"
-                        $escUserPs = $usr -replace "'", "''"
-                        $escPassPs = $pass -replace "'", "''"
                         $credCommands = ($targets | ForEach-Object {
-                            $escTgtPs = $_ -replace "'", "''"
-                            "& cmdkey.exe ('/add:' + '$escTgtPs') ('/user:' + '$escUserPs') ('/pass:' + '$escPassPs') > `$null 2>&1"
+                            $ckArgs  = "{0} {1} {2}" -f (ConvertTo-Win32QuotedArg "/add:$_"), (ConvertTo-Win32QuotedArg "/user:$usr"), (ConvertTo-Win32QuotedArg "/pass:$pass")
+                            $escArgs = $ckArgs -replace "'", "''"
+                            "`$psi = New-Object System.Diagnostics.ProcessStartInfo('cmdkey.exe', '$escArgs'); `$psi.UseShellExecute = `$false; `$psi.CreateNoWindow = `$true; `$p = [System.Diagnostics.Process]::Start(`$psi); if (`$p) { [void]`$p.WaitForExit(8000) }"
                         }) -join "`r`n"
                         $psContent = @(
                             '$ErrorActionPreference = ''SilentlyContinue'''
@@ -4415,7 +4427,7 @@ function Inject-CrossUserCredentials {
                         # Inject RunOnce to execute the UTF-8 script (self-deletes after running)
                         $runOncePath = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\RunOnce"
                         if (-not (Test-Path $runOncePath)) { New-Item -Path $runOncePath -Force | Out-Null }
-                        Set-SafeReg -Path $runOncePath -Name "PrinterCredFix" -Value "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$credScript`"" -Type String -Force -ErrorAction Stop
+                        Set-SafeReg -Path $runOncePath -Name "PrinterCredFix" -Value "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $(ConvertTo-Win32QuotedArg $credScript)" -Type String -Force -ErrorAction Stop
                         Write-Log "Injected RunOnce credential script for $userName." -Type "SUCCESS"
                         $injected++
                     } catch {
@@ -4428,9 +4440,8 @@ function Inject-CrossUserCredentials {
                         [GC]::WaitForPendingFinalizers()
                         $unloaded = $false
                         for ($retry = 1; $retry -le 5; $retry++) {
-                            $LASTEXITCODE = 0
-                            & reg.exe unload "HKU\$sid" > $null 2>&1
-                            if ($LASTEXITCODE -eq 0) {
+                            $unloadRes = Invoke-TimedNativeCommand -FilePath "reg.exe" -Arguments "unload `"HKU\$sid`"" -TimeoutMs 10000
+                            if (-not $unloadRes.TimedOut -and $unloadRes.ExitCode -eq 0) {
                                 $unloaded = $true
                                 break
                             }
@@ -4560,8 +4571,8 @@ function Fix-BrowserPrintSandbox {
             Remove-Item "$edgePrintDir\*" -Force -Recurse -ErrorAction SilentlyContinue
             $cleared++; Write-Host "  [+] Edge cache cleared." -ForegroundColor Green
         }
-        & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.windows.printdialog_cw5n1h2txyewy" 2>&1 | Out-Null
-        & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.microsoftedge_8wekyb3d8bbwe" 2>&1 | Out-Null
+        [void](Invoke-TimedNativeCommand -FilePath "CheckNetIsolation.exe" -Arguments "LoopbackExempt -a -n=`"microsoft.windows.printdialog_cw5n1h2txyewy`"" -TimeoutMs 10000)
+        [void](Invoke-TimedNativeCommand -FilePath "CheckNetIsolation.exe" -Arguments "LoopbackExempt -a -n=`"microsoft.microsoftedge_8wekyb3d8bbwe`"" -TimeoutMs 10000)
         [void](Invoke-SafeSpoolerControl -Action Restart -ForceImmediate)
         Write-Log "Browser print sandbox reset. $cleared browser cache(s) cleared." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Browser print sandbox reset complete. Restart your browser." -ForegroundColor Green
@@ -5515,8 +5526,7 @@ function Extreme-25H2 {
                 $ckRes.StdOut -split "`r?`n" | Select-String -Pattern $env:COMPUTERNAME -SimpleMatch | ForEach-Object {
                     $t = ($_.ToString() -replace '(?i)^\s*Target:\s*', '').Trim()
                     if ($t) {
-                        $safeT = $t -replace '"', '\"'
-                        [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "`"/delete:$safeT`"" -TimeoutMs 8000)
+                        [void](Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments (ConvertTo-Win32QuotedArg "/delete:$t") -TimeoutMs 8000)
                     }
                 }
             }
