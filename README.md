@@ -388,7 +388,7 @@ Registry backups, rollback, connectivity checks, and read-only diagnostic modes.
 
 | # | Menu Option | Code | Description |
 | :---: | :--- | :---: | :--- |
-| **1** | **Backup Printer & Network Registry (Always Recommended Before Fixes)** | `[64]` | Exports 7 registry hives (`Print`, `PrintersPolicy`, `LanmanWorkstation`, `LanmanServer`, `Lsa`, `HKCUPrinters`, `PoliciesSystem`) to `C:\WindowsPrinterSharingFixBackup`. |
+| **1** | **Backup Printer & Network Registry (Always Recommended Before Fixes)** | `[64]` | Exports 7 registry hives (`Print`, `PrintersPolicy`, `LanmanWorkstationPolicy`, `LanmanServerPolicy`, `LanmanWorkstation`, `LanmanServer`, `LSA`) to `C:\WindowsPrinterSharingFixBackup`. |
 | **2** | **Rollback Registry from Previous Backup Snapshot** | `[65]` | Restores exported `.reg` backups and removes script-added policy keys and scheduled tasks. |
 | **3** | **Create System Restore Point for System Rollback** | `[66]` | Creates a Windows System Restore Point before major changes. |
 | **4** | **Scan & Repair System Files (SFC /scannow & DISM)** | `[67]` | Runs `sfc /scannow` and `dism /online /cleanup-image /restorehealth`. |

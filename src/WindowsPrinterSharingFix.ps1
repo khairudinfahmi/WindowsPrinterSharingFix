@@ -2286,8 +2286,9 @@ function Clean-Credential {
     if ($del) {
         $del = $del -replace '(?i)^\s*Target:\s*', ''
         try {
-            $proc = Start-Process -FilePath "cmdkey.exe" -ArgumentList "/delete:`"$del`"" -WindowStyle Hidden -Wait -PassThru
-            if ($proc.ExitCode -eq 0) {
+            $safeDel = $del -replace '"', '\"'
+            $delRes = Invoke-TimedNativeCommand -FilePath "cmdkey.exe" -Arguments "`"/delete:$safeDel`"" -TimeoutMs 8000
+            if (-not $delRes.TimedOut -and $delRes.ExitCode -eq 0) {
                 Write-Log "Credential $del purged." -Type "SUCCESS" -NoConsole
                 Write-Host "  [+] Credential $del successfully purged." -ForegroundColor Green
             } else {
@@ -4029,7 +4030,8 @@ function Sweep-OrphanedDrivers {
                 }
             }
         } catch {
-            $rawOutput = & pnputil.exe /enum-drivers 2>&1
+            $pnpRes = Invoke-TimedNativeCommand -FilePath "pnputil.exe" -Arguments "/enum-drivers" -TimeoutMs 20000
+            $rawOutput = if (-not $pnpRes.TimedOut -and $pnpRes.StdOut) { $pnpRes.StdOut -split "`r?`n" } else { @() }
             $currentOem = ""
             $currentClass = ""
             $currentProvider = ""
@@ -4077,9 +4079,8 @@ function Sweep-OrphanedDrivers {
                 $deletedCount = 0
                 foreach ($o in $orphans) {
                     Write-Host "  [*] Removing $($o.OemInf) ($($o.Provider))..." -ForegroundColor Cyan
-                    $LASTEXITCODE = 0
-                    & pnputil.exe /delete-driver $o.OemInf /force 2>&1 | Out-Null
-                    if ($LASTEXITCODE -eq 0) { $deletedCount++ }
+                    $delDrv = Invoke-TimedNativeCommand -FilePath "pnputil.exe" -Arguments "/delete-driver $($o.OemInf) /force" -TimeoutMs 20000
+                    if (-not $delDrv.TimedOut -and $delDrv.ExitCode -eq 0) { $deletedCount++ }
                 }
                 Write-Log "Orphaned drivers purged: $deletedCount/$($orphans.Count) packages." -Type "SUCCESS" -NoConsole
                 Write-Host "  [+] Cleanup complete ($deletedCount/$($orphans.Count) orphaned driver packages removed)." -ForegroundColor Green
@@ -4595,6 +4596,7 @@ function Detect-GPOIntervention {
         $policyPaths = @(
             @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; Label = "Printer Policies" },
             @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; Label = "Point and Print" },
+            @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PackagePointAndPrint"; Label = "Package Point and Print" },
             @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; Label = "RPC Policies" },
             @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"; Label = "Windows Protected Print" },
             @{ Path = "HKCU:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; Label = "User Printer Policies" },
@@ -5636,7 +5638,7 @@ function Show-Help {
         '61' = @("Bersihkan Kredensial Usang dari Windows Vault", "Menghapus data login komputer target yang tersimpan lama di vault via cmdkey.", "Password di komputer host sudah diganti tetapi komputer client masih memakai sandi lama.")
         '62' = @("Bypass Pemblokiran NTLM oleh Credential Guard", "Menyesuaikan flag LsaCfgFlags pada registri Credential Guard.", "Lingkungan kerja yang mengaktifkan Credential Guard sehingga NTLM diblokir.")
         '63' = @("Terapkan Kredensial Login ke Semua Profil Pengguna", "Memasang tugas RunOnce ke seluruh profil pengguna Windows via pemuatan NTUSER.DAT.", "PC kantor yang digunakan bergantian oleh banyak user lokal (multi-user).")
-        '64' = @("Cadangkan Registri Printer & Jaringan (Backup Registry)", "Mengekspor 7 cabang registri (Print, Policies, LanmanWorkstation, LanmanServer, LSA, HKCU Printers, dan Policies System) ke $script:backupDir.", "SANGAT DISARANKAN dijalankan pertama kali sebelum melakukan perbaikan apapun!")
+        '64' = @("Cadangkan Registri Printer & Jaringan (Backup Registry)", "Mengekspor 7 cabang registri (Print, PrintersPolicy, LanmanWorkstationPolicy, LanmanServerPolicy, LanmanWorkstation, LanmanServer, dan LSA) ke $script:backupDir.", "SANGAT DISARANKAN dijalankan pertama kali sebelum melakukan perbaikan apapun!")
         '65' = @("Pulihkan Registri dari Cadangan (Rollback Registry)", "Mengimpor kembali berkas .reg cadangan yang pernah dibuat sebelumnya.", "Mengembalikan pengaturan sistem jika terjadi masalah setelah perbaikan.")
         '66' = @("Buat Titik Pemulihan Sistem (System Restore Point)", "Membuat System Restore Point Windows untuk perlindungan menyeluruh sistem.", "Langkah pengamanan sebelum melakukan perubahan besar pada sistem operasi.")
         '67' = @("Pindai & Perbaiki Kerusakan Berkas Sistem (SFC & DISM)", "Menjalankan sfc /scannow dan DISM RestoreHealth untuk memperbaiki file Windows yang rusak.", "Sistem sering error aneh, blue screen, atau mengalami kerusakan file sistem.")
@@ -5735,7 +5737,7 @@ function Show-Help {
         '61' = @("Clean Stale Credentials from Windows Vault", "Purges stored obsolete credentials using cmdkey.", "Password was changed on host PC but client still sends obsolete credentials.")
         '62' = @("Bypass NTLM Blocking by Credential Guard", "Configures LsaCfgFlags registry parameter under Credential Guard.", "Corporate environments with active Credential Guard blocking NTLM sharing.")
         '63' = @("Deploy Login Credentials to All User Profiles", "Installs RunOnce task across all user profiles via NTUSER.DAT loading.", "Shared office computers used by multiple local user accounts.")
-        '64' = @("Backup Printer & Network Registry (Backup Registry)", "Exports 7 registry hives (Print, Policies, LanmanWorkstation, LanmanServer, LSA, HKCU Printers, and Policies System) to $script:backupDir.", "HIGHLY RECOMMENDED as the very first step before applying changes!")
+        '64' = @("Backup Printer & Network Registry (Backup Registry)", "Exports 7 registry hives (Print, PrintersPolicy, LanmanWorkstationPolicy, LanmanServerPolicy, LanmanWorkstation, LanmanServer, and LSA) to $script:backupDir.", "HIGHLY RECOMMENDED as the very first step before applying changes!")
         '65' = @("Rollback Registry from Previous Backup", "Imports previously exported .reg backup snapshots back into the system.", "Restores original system state if any issues occur after repairs.")
         '66' = @("Create System Restore Point", "Creates a full Windows System Restore Point for system rollback.", "Safety milestone before major system-wide modifications.")
         '67' = @("Scan & Repair System Files (SFC & DISM)", "Runs sfc /scannow and DISM RestoreHealth to repair corrupted Windows files.", "System experiences unexpected blue screens, crashes, or file corruption.")
