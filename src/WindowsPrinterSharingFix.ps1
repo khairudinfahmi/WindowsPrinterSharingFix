@@ -121,7 +121,7 @@ $candidateLogs = @(
 if (-not $script:IsReadOnlyMode) {
     foreach ($cl in $candidateLogs) {
         try {
-            Add-Content -Path $cl -Value "" -Encoding UTF8 -ErrorAction Stop
+            Add-Content -LiteralPath $cl -Value "" -Encoding UTF8 -ErrorAction Stop
             $script:logFile = $cl
             break
         } catch { }
@@ -181,11 +181,12 @@ function Write-Log {
     )
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $logEntry = "$timestamp - $Type - $Message"
-    try {
-        Add-Content -Path $script:logFile -Value $logEntry -Encoding UTF8 -ErrorAction Stop
-    }
-    catch {
-
+    if (-not $script:IsReadOnlyMode -and -not $script:IsPlanMode) {
+        try {
+            Add-Content -LiteralPath $script:logFile -Value $logEntry -Encoding UTF8 -ErrorAction Stop
+        }
+        catch {
+        }
     }
 
     if (-not $NoConsole) {
@@ -736,14 +737,14 @@ function Initialize-Log {
         New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null
     }
     try {
-        Add-Content -Path $script:logFile -Value ("=" * 60) -Encoding UTF8 -ErrorAction SilentlyContinue
-        Add-Content -Path $script:logFile -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Windows Printer Sharing Fix" -Encoding UTF8 -ErrorAction SilentlyContinue
+        Add-Content -LiteralPath $script:logFile -Value ("=" * 60) -Encoding UTF8 -ErrorAction SilentlyContinue
+        Add-Content -LiteralPath $script:logFile -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Windows Printer Sharing Fix" -Encoding UTF8 -ErrorAction SilentlyContinue
 
         if ($script:isARM64) {
-            Add-Content -Path $script:logFile -Value "[ARM64 Architecture Detected]" -Encoding UTF8
+            Add-Content -LiteralPath $script:logFile -Value "[ARM64 Architecture Detected]" -Encoding UTF8
         }
         if ($script:isServer) {
-            Add-Content -Path $script:logFile -Value "[Windows Server Edition Detected]" -Encoding UTF8
+            Add-Content -LiteralPath $script:logFile -Value "[Windows Server Edition Detected]" -Encoding UTF8
         }
     }
     catch {}
@@ -804,7 +805,7 @@ function Optimize-HostPrinters {
                 $drvs = Get-ChildItem -Path $envKey -ErrorAction SilentlyContinue
                 foreach ($d in $drvs) {
                     $dName = $d.PSChildName
-                    $dProp = Get-ItemProperty -Path $d.PSPath -ErrorAction SilentlyContinue
+                    $dProp = Get-ItemProperty -LiteralPath $d.PSPath -ErrorAction SilentlyContinue
                     if ($dName -match '(?i)(Epson|LX|LQ|FX|Dot|Generic|Receipt|POS|Matrix|Oki|Citizen)' -or ($dProp -and $dProp.Manufacturer -match '(?i)Epson')) {
                         if ($dProp -and [string]$dProp.Monitor -ne "") {
                             Set-SafeReg -Path $d.PSPath -Name "Monitor" -Value "" -Type String -Force
@@ -1638,10 +1639,10 @@ for ($i = 0; $i -lt 6; $i++) {
 $profiles = Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -EA SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' }
 foreach ($prof in $profiles) {
     $sid = $prof.PSChildName
-    $profilePath = (Get-ItemProperty $prof.PSPath -EA SilentlyContinue).ProfileImagePath
+    $profilePath = (Get-ItemProperty -LiteralPath $prof.PSPath -EA SilentlyContinue).ProfileImagePath
     if (-not $profilePath) { continue }
     $ntuser = Join-Path $profilePath "NTUSER.DAT"
-    if (-not (Test-Path $ntuser)) { continue }
+    if (-not (Test-Path -LiteralPath $ntuser)) { continue }
 
     $alreadyMounted = Test-Path "Registry::HKEY_USERS\$sid"
     $loadedByScript = $false
@@ -1753,8 +1754,8 @@ try {
     if (Test-Path $drvKey) {
         Get-ChildItem -Path $drvKey -ErrorAction SilentlyContinue | ForEach-Object {
             if ($_.PSChildName -match '(?i)(Epson|LX|LQ|FX|Dot|Generic|Receipt|POS|Matrix|Oki|Citizen)') {
-                Set-ItemProperty -Path $_.PSPath -Name "Monitor" -Value "" -Type String -Force -ErrorAction SilentlyContinue
-                Set-ItemProperty -Path $_.PSPath -Name "LastServicedBuild" -Value 30000 -Type DWord -Force -ErrorAction SilentlyContinue
+                Set-ItemProperty -LiteralPath $_.PSPath -Name "Monitor" -Value "" -Type String -Force -ErrorAction SilentlyContinue
+                Set-ItemProperty -LiteralPath $_.PSPath -Name "LastServicedBuild" -Value 30000 -Type DWord -Force -ErrorAction SilentlyContinue
             }
         }
     }
@@ -2949,10 +2950,10 @@ function Remote-SpoolerReset {
 
 function Log-Manager {
     Write-Log "Launching Log Manager via Notepad..." -Type "INFO"
-    if (-not (Test-Path $script:logFile)) {
+    if (-not (Test-Path -LiteralPath $script:logFile)) {
         try { New-Item -ItemType File -Path $script:logFile -Force | Out-Null } catch {}
     }
-    Start-Process notepad.exe -ArgumentList "`"$script:logFile`""
+    Start-Process notepad.exe -ArgumentList (ConvertTo-Win32QuotedArg $script:logFile)
 }
 
 function Print-Migration {
@@ -4380,7 +4381,7 @@ function Inject-CrossUserCredentials {
         $currentUserSID = try { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { "" }
         foreach ($usrProf in $profiles) {
             $sid = $usrProf.PSChildName
-            $profilePath = (Get-ItemProperty $usrProf.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+            $profilePath = (Get-ItemProperty -LiteralPath $usrProf.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
             if (-not $profilePath) { continue }
             $userName = Split-Path $profilePath -Leaf
             Write-Host "  [*] Injecting credential for user: $userName ($sid)..." -ForegroundColor Cyan
@@ -4401,7 +4402,7 @@ function Inject-CrossUserCredentials {
             }
 
             $ntuser = Join-Path $profilePath "NTUSER.DAT"
-            if (Test-Path $ntuser) {
+            if (Test-Path -LiteralPath $ntuser) {
                 $alreadyMounted = Test-Path "Registry::HKEY_USERS\$sid"
                 $loadedByScript = $false
                 if (-not $alreadyMounted) {
@@ -4563,12 +4564,12 @@ function Fix-BrowserPrintSandbox {
         $cleared = 0
         $chromePrintDir = "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Cache"
         $edgePrintDir = "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Cache"
-        if (Test-Path $chromePrintDir) {
-            Remove-Item "$chromePrintDir\*" -Force -Recurse -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $chromePrintDir) {
+            Get-ChildItem -LiteralPath $chromePrintDir -Force -ErrorAction SilentlyContinue | Remove-Item -Force -Recurse -ErrorAction SilentlyContinue
             $cleared++; Write-Host "  [+] Chrome cache cleared." -ForegroundColor Green
         }
-        if (Test-Path $edgePrintDir) {
-            Remove-Item "$edgePrintDir\*" -Force -Recurse -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $edgePrintDir) {
+            Get-ChildItem -LiteralPath $edgePrintDir -Force -ErrorAction SilentlyContinue | Remove-Item -Force -Recurse -ErrorAction SilentlyContinue
             $cleared++; Write-Host "  [+] Edge cache cleared." -ForegroundColor Green
         }
         [void](Invoke-TimedNativeCommand -FilePath "CheckNetIsolation.exe" -Arguments "LoopbackExempt -a -n=`"microsoft.windows.printdialog_cw5n1h2txyewy`"" -TimeoutMs 10000)
@@ -6984,9 +6985,9 @@ function Invoke-VerifyMode {
     $brokenHandleCount = 0
     try {
         $connKey = "HKCU:\Printers\Connections"
-        $activeConns = if (Test-Path $connKey) { @(Get-ChildItem -Path $connKey -ErrorAction SilentlyContinue) } else { @() }
+        $activeConns = if (Test-Path -LiteralPath $connKey) { @(Get-ChildItem -LiteralPath $connKey -ErrorAction SilentlyContinue) } else { @() }
         foreach ($ac in $activeConns) {
-            $acProps = Get-ItemProperty -Path $ac.PSPath -ErrorAction SilentlyContinue
+            $acProps = Get-ItemProperty -LiteralPath $ac.PSPath -ErrorAction SilentlyContinue
             # Handle dianggap korup jika subkey koneksi ada tetapi tidak memiliki nilai Server atau Provider
             if (-not $acProps -or (-not $acProps.Server) -or (-not $acProps.Provider)) {
                 $brokenHandleCount++
@@ -7249,9 +7250,9 @@ function Invoke-AnalyzeMode {
     try {
         $brokenHandleCount = 0
         $connKey = "HKCU:\Printers\Connections"
-        $activeConns = if (Test-Path $connKey) { @(Get-ChildItem -Path $connKey -ErrorAction SilentlyContinue) } else { @() }
+        $activeConns = if (Test-Path -LiteralPath $connKey) { @(Get-ChildItem -LiteralPath $connKey -ErrorAction SilentlyContinue) } else { @() }
         foreach ($ac in $activeConns) {
-            $acProps = Get-ItemProperty -Path $ac.PSPath -ErrorAction SilentlyContinue
+            $acProps = Get-ItemProperty -LiteralPath $ac.PSPath -ErrorAction SilentlyContinue
             if (-not $acProps -or (-not $acProps.Server) -or (-not $acProps.Provider)) {
                 $brokenHandleCount++
             }
