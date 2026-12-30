@@ -247,15 +247,21 @@ function Set-SafeReg {
         $matchesPlan = $false
         if ($null -ne $current) {
             if ($Type -eq "MultiString" -or $Value -is [System.Array] -or $current -is [System.Array]) {
-                $matchesPlan = ((@($Value | ForEach-Object { "$_" }) -join "|") -eq (@($current | ForEach-Object { "$_" }) -join "|"))
-            } elseif ($Type -match '^(DWord|QWord)$') {
-                try {
-                    $matchesPlan = (([int64]$current -band 0xFFFFFFFFL) -eq ([int64]$Value -band 0xFFFFFFFFL))
-                } catch {
+                $matchesPlan = (($current -is [string[]]) -and ((@($Value | ForEach-Object { "$_" }) -join "|") -eq (@($current | ForEach-Object { "$_" }) -join "|")))
+            } elseif ($Type -eq 'DWord') {
+                if ($current -is [int] -or $current -is [uint32]) {
+                    try {
+                        $matchesPlan = (([int64]$current -band 0xFFFFFFFFL) -eq ([int64]$Value -band 0xFFFFFFFFL))
+                    } catch {
+                        $matchesPlan = ("$current" -eq "$Value")
+                    }
+                }
+            } elseif ($Type -eq 'QWord') {
+                if ($current -is [long] -or $current -is [uint64] -or $current -is [int] -or $current -is [uint32]) {
                     $matchesPlan = ("$current" -eq "$Value")
                 }
             } else {
-                $matchesPlan = ("$current" -eq "$Value")
+                $matchesPlan = (($current -is [string]) -and ("$current" -eq "$Value"))
             }
         }
         if ($matchesPlan) {
@@ -280,15 +286,21 @@ function Set-SafeReg {
             $actual = if ($null -ne $actualObj) { $actualObj.$Name } else { $null }
             $isMatch = $false
             if ($Type -eq "MultiString" -or $Value -is [System.Array] -or $actual -is [System.Array]) {
-                $isMatch = ((@($Value | ForEach-Object { "$_" }) -join "|") -eq (@($actual | ForEach-Object { "$_" }) -join "|"))
-            } elseif ($Type -match '^(DWord|QWord)$') {
-                try {
-                    $isMatch = (([int64]$actual -band 0xFFFFFFFFL) -eq ([int64]$Value -band 0xFFFFFFFFL))
-                } catch {
+                $isMatch = (($actual -is [string[]]) -and ((@($Value | ForEach-Object { "$_" }) -join "|") -eq (@($actual | ForEach-Object { "$_" }) -join "|")))
+            } elseif ($Type -eq 'DWord') {
+                if ($actual -is [int] -or $actual -is [uint32]) {
+                    try {
+                        $isMatch = (([int64]$actual -band 0xFFFFFFFFL) -eq ([int64]$Value -band 0xFFFFFFFFL))
+                    } catch {
+                        $isMatch = ("$actual" -eq "$Value")
+                    }
+                }
+            } elseif ($Type -eq 'QWord') {
+                if ($actual -is [long] -or $actual -is [uint64] -or $actual -is [int] -or $actual -is [uint32]) {
                     $isMatch = ("$actual" -eq "$Value")
                 }
             } else {
-                $isMatch = ("$actual" -eq "$Value")
+                $isMatch = (($actual -is [string]) -and ("$actual" -eq "$Value"))
             }
 
             $actDisplay = if ($actual -is [System.Array]) { ($actual -join ",") } else { "$actual" }
@@ -2219,7 +2231,9 @@ function Manage-SMB1 {
     if ($smbopt -eq '1') {
         try {
             Write-Log "Enabling SMB 1.0 Protocol..." -Type "INFO"
-            Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
+            $resSmb1 = Invoke-TimedNativeCommand -FilePath "dism.exe" -Arguments "/online /enable-feature /featurename:SMB1Protocol /norestart /quiet" -TimeoutMs 60000
+            if ($resSmb1.TimedOut) { throw "DISM timed out after 60s (Windows Update may be busy)." }
+            if ($resSmb1.ExitCode -notin @(0, 3010)) { throw "DISM returned exit code $($resSmb1.ExitCode)." }
             Write-Host "  [+] SMB 1.0 Protocol enabled." -ForegroundColor Green
         } catch {
             Write-Log "Failed to enable SMB1: $($_.Exception.Message)" -Type "ERROR"
@@ -2228,7 +2242,9 @@ function Manage-SMB1 {
     if ($smbopt -eq '2') {
         try {
             Write-Log "Disabling SMB 1.0 Protocol..." -Type "INFO"
-            Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
+            $resSmb1Off = Invoke-TimedNativeCommand -FilePath "dism.exe" -Arguments "/online /disable-feature /featurename:SMB1Protocol /norestart /quiet" -TimeoutMs 60000
+            if ($resSmb1Off.TimedOut) { throw "DISM timed out after 60s (Windows Update may be busy)." }
+            if ($resSmb1Off.ExitCode -notin @(0, 3010)) { throw "DISM returned exit code $($resSmb1Off.ExitCode)." }
             Write-Host "  [+] SMB 1.0 Protocol successfully disabled for security." -ForegroundColor Green
         } catch {
             Write-Log "Failed to disable SMB1: $($_.Exception.Message)" -Type "ERROR"
@@ -2456,11 +2472,22 @@ function Disable-IPv6 {
 
 function Generate-HtmlLog {
     Write-Log "Generating HTML Diagnostic Report..." -Type "INFO"
-    if (-not (Test-Path $script:backupDir)) {
-        New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null
+    $outDir = $script:backupDir
+    try {
+        if (-not (Test-Path -LiteralPath $outDir)) {
+            New-Item -ItemType Directory -Path $outDir -Force -ErrorAction Stop | Out-Null
+        }
+        $probe = Join-Path $outDir ".write_probe_$([guid]::NewGuid().ToString('N')).tmp"
+        [IO.File]::WriteAllText($probe, "")
+        [IO.File]::Delete($probe)
+    } catch {
+        $outDir = Join-Path $env:TEMP "WindowsPrinterSharingFixBackup"
+        if (-not (Test-Path -LiteralPath $outDir)) {
+            New-Item -ItemType Directory -Path $outDir -Force -ErrorAction SilentlyContinue | Out-Null
+        }
     }
-    $htmlFile = Join-Path $script:backupDir "Report.html"
-    $rawLog = Get-Content $script:logFile -Raw -ErrorAction SilentlyContinue
+    $htmlFile = Join-Path $outDir "Report.html"
+    $rawLog = Get-Content -LiteralPath $script:logFile -Raw -ErrorAction SilentlyContinue
     $encodedLog = [System.Net.WebUtility]::HtmlEncode($rawLog)
     $htmlContent = @"
 <html>
@@ -2989,8 +3016,9 @@ function Print-Migration {
 function Uninstall-Printer {
     $up = Read-Host "`n  [?] Input exact name of the printer to forcefully uninstall"
     if ($up) {
+        $up = $up.Trim()
         try {
-            & printui.exe /dl /n "$up"
+            Start-Process -FilePath "printui.exe" -ArgumentList "/dl /n $(ConvertTo-Win32QuotedArg $up)" -Wait
             Write-Log "Uninstall command issued for $up." -Type "SUCCESS"
         }
         catch {
@@ -3599,9 +3627,13 @@ function Fix-PrintToPDF {
     Write-Log "Reinstalling / Refreshing Microsoft Print to PDF & XPS..." -Type "INFO"
     Write-Host "  [*] This process requires approximately 10-30 seconds..." -ForegroundColor Cyan
     try {
-        Disable-WindowsOptionalFeature -Online -FeatureName "Printing-PrintToPDFServices-Features" -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue 3>$null | Out-Null
+        $disPdf = Invoke-TimedNativeCommand -FilePath "dism.exe" -Arguments "/online /disable-feature /featurename:Printing-PrintToPDFServices-Features /norestart /quiet" -TimeoutMs 60000
+        if ($disPdf.TimedOut) { throw "DISM disable-feature timed out after 60s." }
         Start-Sleep -Seconds 2
-        Enable-WindowsOptionalFeature -Online -FeatureName "Printing-PrintToPDFServices-Features" -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue 3>$null | Out-Null
+        $enPdf = Invoke-TimedNativeCommand -FilePath "dism.exe" -Arguments "/online /enable-feature /featurename:Printing-PrintToPDFServices-Features /norestart /quiet" -TimeoutMs 60000
+        if ($enPdf.TimedOut -or $enPdf.ExitCode -notin @(0, 3010)) {
+            throw "DISM enable-feature returned exit code $($enPdf.ExitCode)."
+        }
         Write-Log "Print to PDF successfully refreshed." -Type "SUCCESS" -NoConsole
         Write-Host "  [+] Microsoft Print to PDF drivers restored. REBOOT RECOMMENDED." -ForegroundColor Green
     }
@@ -3940,7 +3972,7 @@ function Manage-WindowsUpdate {
             try {
                 $services = @("wuauserv", "UsoSvc", "bits")
                 foreach ($svc in $services) {
-                    & sc.exe config $svc start= disabled > $null 2>&1
+                    [void](Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "config $svc start= disabled" -TimeoutMs 10000)
                     Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue | Out-Null
                 }
 
@@ -3965,9 +3997,9 @@ function Manage-WindowsUpdate {
         '4' {
             Write-Log "Re-enabling Windows Update Services..." -Type "INFO"
             try {
-                & sc.exe config wuauserv start= demand > $null 2>&1
-                & sc.exe config UsoSvc start= auto > $null 2>&1
-                & sc.exe config bits start= demand > $null 2>&1
+                [void](Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "config wuauserv start= demand" -TimeoutMs 10000)
+                [void](Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "config UsoSvc start= auto" -TimeoutMs 10000)
+                [void](Invoke-TimedNativeCommand -FilePath "sc.exe" -Arguments "config bits start= demand" -TimeoutMs 10000)
 
                 # Restore WaaSMedicSvc to manual if present
                 if (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc") {
@@ -4525,16 +4557,36 @@ function Sanitize-PrinterShareName {
         Write-Host "  ======================================================================"
     }
     try {
-        $shared = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Shared -eq $true }
-        if (-not $shared) { Write-Host "  [+] No shared printers found." -ForegroundColor Yellow; return }
+        $shared = @(Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Shared -eq $true })
+        if ($shared.Count -eq 0) { Write-Host "  [+] No shared printers found." -ForegroundColor Yellow; return }
+        $usedShares = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($sp in $shared) {
+            if (-not [string]::IsNullOrWhiteSpace($sp.ShareName)) { [void]$usedShares.Add($sp.ShareName) }
+        }
         $fixed = 0
         foreach ($p in $shared) {
-            $original = $p.ShareName
+            $original = [string]$p.ShareName
             $clean = $original -replace '[^a-zA-Z0-9_\-\.]', '_' -replace '__+', '_' -replace '^_|_$', ''
+            if ([string]::IsNullOrWhiteSpace($clean)) {
+                $fallbackBase = ($p.Name -replace '[^a-zA-Z0-9_\-\.]', '_' -replace '__+', '_' -replace '^_|_$', '')
+                $clean = if ([string]::IsNullOrWhiteSpace($fallbackBase)) { "SharedPrinter" } else { $fallbackBase }
+            }
             if ($clean -ne $original) {
-                Write-Host "  [!] $original -> $clean" -ForegroundColor Yellow
-                Set-Printer -Name $p.Name -ShareName $clean -ErrorAction SilentlyContinue
-                $fixed++
+                $candidate = $clean
+                $suffix = 2
+                while ($usedShares.Contains($candidate)) {
+                    $candidate = "${clean}_$suffix"
+                    $suffix++
+                }
+                try {
+                    Set-Printer -Name $p.Name -ShareName $candidate -ErrorAction Stop
+                    [void]$usedShares.Remove($original)
+                    [void]$usedShares.Add($candidate)
+                    Write-Host "  [!] $original -> $candidate" -ForegroundColor Yellow
+                    $fixed++
+                } catch {
+                    Write-Log "Could not rename share '$original' on '$($p.Name)': $($_.Exception.Message)" -Type "WARNING" -NoConsole
+                }
             }
             else {
                 Write-Host "  [+] $original (clean)" -ForegroundColor Green
@@ -6935,10 +6987,10 @@ function Invoke-VerifyMode {
             Write-Host ("  [MISSING] {0,-40} (expected {1})" -f $c.L, $c.E) -ForegroundColor Yellow
             $details += $lineStr
             $missing++
-        } elseif ("$actual" -ne "$($c.E)" -or ($c.N -eq 'ForceGuest' -and $actual -isnot [int])) {
-            if ($c.N -eq 'ForceGuest' -and $actual -isnot [int]) { $actual = "$actual [$($actual.GetType().Name)]" }
-            $lineStr = ("  [FAIL]    {0,-40} = {1} (expected {2}) [{3}\{4}]" -f $c.L, $actual, $c.E, $c.P, $c.N)
-            Write-Host ("  [FAIL]    {0,-40} = {1} (expected {2})" -f $c.L, $actual, $c.E) -ForegroundColor Red
+        } elseif (($actual -isnot [int] -and $actual -isnot [uint32]) -or (([int64]$actual -band 0xFFFFFFFFL) -ne ([int64]$c.E -band 0xFFFFFFFFL))) {
+            $dispActual = if ($actual -isnot [int] -and $actual -isnot [uint32]) { "$actual [$($actual.GetType().Name)]" } else { "$actual" }
+            $lineStr = ("  [FAIL]    {0,-40} = {1} (expected {2}) [{3}\{4}]" -f $c.L, $dispActual, $c.E, $c.P, $c.N)
+            Write-Host ("  [FAIL]    {0,-40} = {1} (expected {2})" -f $c.L, $dispActual, $c.E) -ForegroundColor Red
             $details += $lineStr
             $fail++
         } else {
@@ -7121,8 +7173,24 @@ function Invoke-AuditMode {
     Write-Host "  ======================================================================" -ForegroundColor Cyan
     Write-Host "  No changes will be made.`n" -ForegroundColor Gray
     $result = Invoke-VerifyMode -SuppressHeader
-    $auditFile = Join-Path $script:backupDir "Audit_$(Get-Date -Format 'yyyyMMdd_HHmmss').txt"
-    if (-not (Test-Path $script:backupDir)) { New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null }
+    $auditStamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $auditDir = $script:backupDir
+    try {
+        if (-not (Test-Path -LiteralPath $auditDir)) {
+            New-Item -ItemType Directory -Path $auditDir -Force -ErrorAction Stop | Out-Null
+        }
+        $probe = Join-Path $auditDir ".audit_probe_$([guid]::NewGuid().ToString('N')).tmp"
+        [IO.File]::WriteAllText($probe, "")
+        [IO.File]::Delete($probe)
+    } catch {
+        $auditDir = Join-Path $env:TEMP "WindowsPrinterSharingFixBackup"
+        try {
+            if (-not (Test-Path -LiteralPath $auditDir)) {
+                New-Item -ItemType Directory -Path $auditDir -Force -ErrorAction SilentlyContinue | Out-Null
+            }
+        } catch {}
+    }
+    $auditFile = Join-Path $auditDir "Audit_$auditStamp.txt"
     try {
         $lines = @(
             "Windows Printer Sharing Fix v$script:version - Audit Report",
