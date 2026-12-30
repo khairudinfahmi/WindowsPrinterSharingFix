@@ -103,7 +103,7 @@ Supports **Windows 10**, **Windows 11 (24H2, 25H2, 26H2+)**, **ARM64**, and **Wi
 3. **Read-Only Safety, 5-Subsystem Diagnostics & Runtime Bug Fixes**:
    - Fixed `Invoke-PlanMode` so launching Plan Mode from the interactive menu always enforces read-only dry-run mode (zero registry writes).
    - Expanded `-Analyze` with a 5th subsystem (**WPP & Driver Security Policies**), fixed Win11 `26100+` false-green checks in `-Analyze` and the console HUD, added `WOW6432Node` CSR cleanup/verification for 32-bit `splwow64.exe` apps, and guarded Win10 `.GDL` checks when no Unidrv V3 driver is installed.
-   - Fixed WQL backslash crashes on network printer names (`\\Server\Share`), switched `SYSTEM` Vault & cross-user credential helpers to UTF-8 self-deleting `.ps1` scripts, switched `Set-SafeReg`/`Remove-SafeReg` to `-LiteralPath`, added Win11 `24H2+` Get Help troubleshooter support, enforced `SHA-256` Authenticode signing in `build/Compile-ToExe.ps1`, and stopped the GitHub Pages HTML simulator from making `/api/*` requests that logged 404 errors.
+   - Fixed WQL backslash crashes on network printer names (`\\Server\Share`), added `ConvertTo-Win32QuotedArg` + quote-free `schtasks.exe /tr` escaping via `Invoke-TimedNativeCommand`, switched `SYSTEM` Vault & cross-user credential helpers to UTF-8 self-deleting `.ps1` scripts, switched dynamic registry/profile lookups to `-LiteralPath` (handling `[Shared]` bracketed names), validated runtime `REG_DWORD` types (`Int32`/`UInt32`) in `-Verify` and `-Plan`, added a `%TEMP%\WindowsPrinterSharingFixBackup` fallback for unprivileged `-Audit` / `-Diagnose` runs, added Win11 `24H2+` Get Help troubleshooter support, enforced `SHA-256` Authenticode signing in `build/Compile-ToExe.ps1`, and stopped the GitHub Pages HTML simulator from making `/api/*` requests that logged 404 errors.
 
 ---
 
@@ -164,14 +164,14 @@ Run fixes or read-only checks directly from the command line:
 # Run all 50 ALLFIX steps unattended
 .\WindowsPrinterSharingFix.exe -AllFix
 
-# Run ALLFIX silently and reboot automatically when finished
+# Run ALLFIX silently and reboot automatically when finished (or use -nuke)
 .\WindowsPrinterSharingFix.exe -SilentAllFix
 
 # Run the Windows 11 24H2/25H2/26H2 fix preset
 .\WindowsPrinterSharingFix.exe -ExtremePath
 
-# Fix Win10-to-Win11 Error 0x00000006 & bind a Local Port printer unattended
-.\WindowsPrinterSharingFix.exe -Fix0x006 -ServerIP 192.168.1.10 -ShareName SharedPrinter -DriverName "EPSON LX-310 ESC/P"
+# Fix Win10-to-Win11 Error 0x00000006 & bind a Local Port printer unattended (-PrinterName is optional)
+.\WindowsPrinterSharingFix.exe -Fix0x006 -ServerIP 192.168.1.10 -ShareName SharedPrinter -DriverName "EPSON LX-310 ESC/P" -PrinterName "EPSON LX-310 (192.168.1.10)"
 
 # Quick read-only check of 50+ registry keys, services, handles, and tasks (50 on Win11, 51 on Win10)
 .\WindowsPrinterSharingFix.exe -Verify

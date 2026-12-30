@@ -302,7 +302,7 @@
                 "problem": "Windows 10 clients connecting to Windows 11 24H2/25H2/26H2 (Build 26100+) print hosts repeatedly hit Error 0x00000006 or splwow64 Entry Point Not Found (RtlLogUnexpectedCodepath) due to overwritten UNIDRV DLLs, stale .BUD caches, and unsigned Point-and-Print drivers.",
                 "solution": "Stops Spooler/splwow64/PrintIsolationHost/E_SM*, restores all 10 native Win10 UNIDRV/GDL/PSCRIPT5 files from DriverStore, purges Old\\ and *.BUD caches, cleans targeted CSR server keys, locks PackagePointAndPrintOnly=1 on Win10, re-registers signed local driver (InfPath check), binds Local Port printer, and verifies live via Get-PrintConfiguration + PrintService/Admin Level 2 event check.",
                 "whenToUse": "Use when Windows 10 clients fail to connect or crash printing to Windows 11 24H2/25H2 shared printers (such as Epson LX-310).",
-                "note": "Also available unattended via CLI: .\\WindowsPrinterSharingFix.ps1 -Fix0x006 -ServerIP <IP> -ShareName <Share> -DriverName \"<Driver>\""
+                "note": "Also available unattended via CLI: .\\WindowsPrinterSharingFix.ps1 -Fix0x006 -ServerIP <IP> -ShareName <Share> -DriverName \"<Driver>\" [-PrinterName \"<Name>\"]"
             }
         ]
     },
@@ -1465,7 +1465,7 @@
                                 <div class="bg-slate-900 rounded-xl p-3 border border-slate-800">
                                     <div class="text-slate-400 mb-1 font-sans text-xs font-semibold">Diagnostic & Inspection Modes:</div>
                                     <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-teal-400 font-bold">-Verify</span> <span class="text-slate-500"># Read-only check of 50+ registry keys, handles &amp; services (50 on Win11, 51 on Win10)</span></div>
-                                    <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-slate-400 font-bold">-Plan</span> <span class="text-slate-500"># Dry-run of all 50 milestones without mutating</span></div>
+                                    <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-slate-400 font-bold">-Plan</span> <span class="text-slate-500"># Read-only dry-run of ALLFIX changes without modifying system</span></div>
                                     <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-blue-400 font-bold">-Analyze</span> <span class="text-slate-500"># Analyze policy drift & print targeted fixes</span></div>
                                     <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-cyan-400 font-bold">-Audit</span> <span class="text-slate-500"># Full system audit saved to backup vault</span></div>
                                     <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-purple-400 font-bold">-Debug</span> <span class="text-slate-500"># Run fixes with verbose readback checks</span></div>
@@ -1474,7 +1474,7 @@
                                 <div class="bg-slate-900 rounded-xl p-3 border border-slate-800">
                                     <div class="text-slate-400 mb-1 font-sans text-xs font-semibold">Unattended Automation & Monitoring Integration:</div>
                                     <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-teal-400 font-bold">-Verify</span> <span class="text-amber-400 font-bold">-NoPause</span> <span class="text-slate-500"># Exit 0 if healthy, exit 1 if drift (for Nagios/Zabbix/RMM)</span></div>
-                                    <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-blue-400 font-bold">-AllFix</span> <span class="text-amber-400 font-bold">-NoPause</span> <span class="text-slate-500"># Unattended remediation without confirmation prompts</span></div>
+                                    <div class="text-emerald-400">.\WindowsPrinterSharingFix.exe <span class="text-blue-400 font-bold">-AllFix</span> <span class="text-amber-400 font-bold">-NoPause</span> <span class="text-amber-400 font-bold">-Language EN</span> <span class="text-slate-500"># Unattended remediation in English without prompts</span></div>
                                 </div>
 
                                 <!-- Deep-Dive: 4 Core Diagnostic & Remediation Modes -->
